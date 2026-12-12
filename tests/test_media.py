@@ -1,4 +1,5 @@
 import http.server
+import json
 import shutil
 import threading
 
@@ -141,6 +142,44 @@ def test_peaks_cover_the_whole_file(tmp_path):
     assert 99 <= len(data["peak"]) <= 101
     assert max(data["peak"]) == pytest.approx(0.5, abs=0.01)
     assert all(r <= p + 1e-6 for p, r in zip(data["peak"], data["rms"], strict=True))
+
+
+@pytest.mark.parametrize(("frames", "channels"), [(0, 1), (3, 2), (2399, 1), (68679, 2), (66003, 4)])
+def test_waveform_json_matches_individual_buckets(tmp_path, frames, channels):
+    data = np.random.default_rng(42).uniform(-1.25, 1.25, (frames, channels)).astype("float32")
+    if frames:
+        data[0] = 0.12345  # four-decimal Python rounding differs from rounding float32 arrays
+        data[-1] = 0.875
+    if channels == 2:
+        data[1] = [-0.75, 0.75]  # opposite phases cancel before measuring amplitude
+    wav, dest = tmp_path / "stem.wav", tmp_path / "waveform.json"
+    sf.write(wav, data, 44100, subtype="FLOAT")
+
+    width = max(1, -(-frames // media.PEAK_BUCKETS))
+    peak, rms = [], []
+    for start in range(0, frames, width):
+        mono = data[start : start + width].mean(axis=1)
+        peak.append(round(float(np.abs(mono).max()), 4))
+        rms.append(round(float(np.sqrt(np.mean(mono * mono))), 4))
+    media.write_peaks(wav, dest)
+    assert dest.read_text() == json.dumps({"duration": frames / 44100, "peak": peak, "rms": rms})
+
+
+def test_waveform_reads_multiple_buckets_in_bounded_blocks(tmp_path, monkeypatch):
+    wav = tmp_path / "stem.wav"
+    sf.write(wav, np.zeros((3 * 44100, 2), dtype="float32"), 44100, subtype="FLOAT")
+    read = sf.SoundFile.read
+    sizes = []
+
+    def measure(track, *args, **kwargs):
+        block = read(track, *args, **kwargs)
+        sizes.append(block.nbytes)
+        return block
+
+    monkeypatch.setattr(sf.SoundFile, "read", measure)
+    media.peaks(wav)
+    assert 1 < len(sizes) < 20
+    assert max(sizes) <= 128 * 1024
 
 
 def test_shared_gain_keeps_every_stem_under_the_ceiling(tmp_path):

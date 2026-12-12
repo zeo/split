@@ -23,6 +23,7 @@ MEDIA_TYPES = {"wav": "audio/wav", "flac": "audio/flac", "mp3": "audio/mpeg"}
 EXTENSIONS = tuple("mp3 wav flac ogg opus m4a aac aif aiff wma mp4 mkv mov webm".split())
 MAX_FILES = 500
 PEAK_BUCKETS = 2400
+PEAK_READ_SAMPLES = 1 << 15
 MIX_FRAMES = 1 << 16
 # -0.1 dBFS, leaving room for overshoot when resampling back to the source rate
 CEILING = 0.989
@@ -174,15 +175,36 @@ def shared_gain(wavs: list[Path]) -> float:
 
 
 def peaks(wav: Path, buckets: int = PEAK_BUCKETS) -> dict:
-    """Per-bucket peak and rms of the channel-summed signal, for drawing waveforms without decoding."""
-    info = sf.info(wav)
-    per_bucket = max(1, -(-info.frames // buckets))
+    """Per-bucket peak and RMS of the channel average, for drawing waveforms."""
     peak, rms = [], []
-    for block in sf.blocks(wav, blocksize=per_bucket, dtype="float32", always_2d=True):
-        mono = block.mean(axis=1)
-        peak.append(round(float(np.abs(mono).max(initial=0.0)), 4))
-        rms.append(round(float(np.sqrt(np.mean(mono * mono))) if mono.size else 0.0, 4))
-    return {"duration": info.duration, "peak": peak, "rms": rms}
+
+    def reduce_rows(rows: np.ndarray) -> None:
+        # Keep the original float32 reductions and Python's four-decimal rounding.
+        np.abs(rows, out=rows)
+        peak.extend(round(p, 4) for p in rows.max(axis=1).tolist())
+        np.square(rows, out=rows)
+        rms.extend(round(r, 4) for r in np.sqrt(rows.mean(axis=1)).tolist())
+
+    with sf.SoundFile(wav) as track:
+        per_bucket = max(1, -(-track.frames // buckets))
+        # Read whole buckets, with at most 128 KiB of input unless one bucket needs more.
+        count = max(1, PEAK_READ_SAMPLES // (track.channels * per_bucket))
+        buffer = np.empty((min(track.frames, count * per_bucket), track.channels), dtype="float32")
+        # Mono can use the input itself; stereo is the common model-output path.
+        scratch = buffer[:, 0] if track.channels == 1 else np.empty(len(buffer), dtype="float32")
+        for block in track.blocks(out=buffer):
+            mono = scratch[: len(block)]
+            if track.channels == 2:
+                np.add(block[:, 0], block[:, 1], out=mono)
+                mono *= 0.5
+            elif track.channels > 2:
+                block.mean(axis=1, out=mono)
+            end = len(mono) - len(mono) % per_bucket
+            if end:
+                reduce_rows(mono[:end].reshape(-1, per_bucket))
+            if end < len(mono):
+                reduce_rows(mono[end:].reshape(1, -1))  # don't dilute the final partial bucket
+        return {"duration": track.frames / track.samplerate, "peak": peak, "rms": rms}
 
 
 def write_peaks(wav: Path, dest: Path) -> None:
