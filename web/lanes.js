@@ -37,6 +37,23 @@ export function drawWave(canvas, peaks, color, strength = 1) {
   pen.globalAlpha = 1;
 }
 
+// Resize and paused seeks need one paint. Only a running transport needs the next one.
+export function playbackFrames(mixer, draw) {
+  let pending = false;
+  function request() {
+    if (pending) return;
+    pending = true;
+    requestAnimationFrame(frame);
+  }
+  function frame() {
+    pending = false;
+    mixer.tick();
+    draw();
+    if (mixer.playing) request();
+  }
+  return request;
+}
+
 export function formatTime(seconds, precise = false) {
   const safe = Math.max(0, seconds || 0);
   const minutes = Math.floor(safe / 60);

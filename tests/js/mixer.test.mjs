@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 
+import { playbackFrames } from "../../web/lanes.js";
 import { Mixer, wrap } from "../../web/mixer.js";
 
 // just enough of the web audio graph for the mixer's bookkeeping
@@ -189,4 +190,72 @@ test("mixdown levels follow the faders and solo, but not the a/b switch", () => 
   assert.equal(levels.drums, 1);
   mixer.set("drums", { solo: true });
   assert.deepEqual(mixer.levels(), { vocals: 0, drums: 1 });
+});
+
+// Advance the UI one frame at a time, including gaps while media playback restarts.
+function framesFor(t, player) {
+  const frames = [];
+  const previous = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = (callback) => frames.push(callback);
+  t.after(() => {
+    if (previous === undefined) delete globalThis.requestAnimationFrame;
+    else globalThis.requestAnimationFrame = previous;
+  });
+  const drawn = [];
+  player.onPositionChange = playbackFrames(player, () => drawn.push(player.position()));
+  return {
+    drawn,
+    paint() {
+      assert.equal(frames.length, 1);
+      frames.shift()();
+    },
+    idle: () => assert.equal(frames.length, 0),
+  };
+}
+
+test("paused seeks coalesce and playback paints its last position before sleeping", async (t) => {
+  const frames = framesFor(t, mixer);
+  frames.idle();
+  mixer.seek(2);
+  mixer.seek(4);
+  frames.paint();
+  assert.deepEqual(frames.drawn, [4]);
+  frames.idle();
+  await mixer.play();
+  frames.paint();
+  mixer.context.currentTime += 1;
+  mixer.pause();
+  frames.paint();
+  assert.equal(frames.drawn.at(-1), mixer.position());
+  frames.idle();
+  mixer.seek(29.5);
+  await mixer.play();
+  mixer.context.currentTime += 1;
+  frames.paint();
+  assert.equal(frames.drawn.at(-1), 0);
+  frames.idle();
+});
+
+test("a delayed media restart wakes the playhead again, but a closed session does not", async (t) => {
+  const frames = framesFor(t, mixer);
+  mixer.mode = "media";
+  for (const channel of mixer.channels.values()) channel.element = { pause() {}, async play() {} };
+  await mixer.play();
+  let resume;
+  const waiting = new Promise((resolve) => { resume = resolve; });
+  mixer.channels.get("vocals").element.play = () => waiting;
+  mixer.seek(7);
+  await settle();
+  frames.paint();
+  frames.idle();
+  resume();
+  await settle();
+  frames.paint();
+  assert.equal(frames.drawn.at(-1), 7);
+  mixer.seek(12);
+  mixer.dispose();
+  await settle();
+  frames.paint();
+  frames.idle();
+  assert.equal(mixer.playing, false);
 });

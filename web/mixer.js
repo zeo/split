@@ -13,7 +13,8 @@ export function wrap(elapsed, loop) {
 }
 
 export class Mixer {
-  constructor({ onEnded } = {}) {
+  constructor({ onEnded, onPositionChange } = {}) {
+    this.onPositionChange = onPositionChange;
     this.onEnded = onEnded;
     this.context = null;
     this.channels = new Map();
@@ -115,13 +116,16 @@ export class Mixer {
   async play() {
     if (this.playing || !this.channels.size) return;
     const context = this.ensureContext();
+    const generation = this.generation;
     await context.resume();
+    if (generation !== this.generation || this.playing) return;
     if (this.offset >= this.duration - 0.01) this.offset = 0;
     const loop = this.loop;
     if (loop && (this.offset < loop.start || this.offset >= loop.end)) this.offset = loop.start;
     if (this.mode === "media") {
       for (const channel of this.channels.values()) channel.element.currentTime = this.offset;
       await Promise.all([...this.channels.values()].map((c) => c.element.play()));
+      if (generation !== this.generation) return;
     } else {
       const when = context.currentTime + 0.04;
       for (const channel of this.channels.values()) {
@@ -135,12 +139,15 @@ export class Mixer {
       this.startedAt = when - this.offset;
     }
     this.playing = true;
+    // A media seek can take several frames to finish restarting playback.
+    this.onPositionChange?.();
   }
 
   pause() {
     if (!this.playing) return;
     this.offset = this.position();
     this.halt();
+    this.onPositionChange?.();
   }
 
   halt() {
@@ -164,6 +171,7 @@ export class Mixer {
     const wasPlaying = this.playing;
     if (wasPlaying) this.halt();
     this.offset = Math.max(0, Math.min(this.duration, seconds));
+    this.onPositionChange?.();
     if (wasPlaying) this.play();
   }
 

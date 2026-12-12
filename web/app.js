@@ -1,5 +1,5 @@
 import { api, native, subscribe, whenNative } from "./api.js";
-import { drawWave, formatTime, rulerTicks } from "./lanes.js";
+import { drawWave, formatTime, playbackFrames, rulerTicks } from "./lanes.js";
 import { Mixer } from "./mixer.js";
 
 const $ = (id) => document.getElementById(id);
@@ -37,7 +37,8 @@ const state = {
   finishedJobs: null,
   session: null,
 };
-const mixer = new Mixer({ onEnded: () => renderTransport() });
+const mixer = new Mixer({ onEnded: renderTransport, onPositionChange: () => requestFrame() });
+const requestFrame = playbackFrames(mixer, drawFrame);
 
 function persist() {
   const { task, tiers, stems, isolate, leadBack, mode, format } = state;
@@ -537,6 +538,7 @@ function show(view) {
 function renderStage() {
   renderJobs();
   const job = state.selected ? jobById(state.selected) : null;
+  updateProgressTimer(job?.status === "running");
   $("title-session").textContent = job ? job.name : "";
   if (!job) {
     closeSession();
@@ -603,10 +605,18 @@ function progressClock(job) {
   return `${text} · about ${formatTime((elapsed * (1 - fraction)) / fraction)} left`;
 }
 
-setInterval(() => {
-  const job = state.selected ? jobById(state.selected) : null;
-  if (job?.status === "running") $("progress-clock").textContent = progressClock(job);
-}, 1000);
+let progressTimer = null;
+function updateProgressTimer(running) {
+  if (running && progressTimer === null) {
+    progressTimer = setInterval(() => {
+      const job = jobById(state.selected);
+      if (job?.status === "running") $("progress-clock").textContent = progressClock(job);
+    }, 1000);
+  } else if (!running && progressTimer !== null) {
+    clearInterval(progressTimer);
+    progressTimer = null;
+  }
+}
 
 $("progress-cancel").addEventListener("click", () => api.post(`/api/jobs/${state.selected}/cancel`).catch(failed));
 const retrySelected = async () => {
@@ -726,6 +736,7 @@ async function openSession(job) {
 }
 
 function renderRuler() {
+  requestFrame();
   const ticks = $("ruler-ticks");
   const duration = state.session?.job.duration || 0;
   ticks.querySelectorAll(".tick").forEach((n) => n.remove());
@@ -889,12 +900,13 @@ async function togglePlay() {
 
 $("play").addEventListener("click", togglePlay);
 
-function frame() {
-  mixer.tick();
+function drawFrame() {
   const session = state.session;
   if (session) {
     const position = mixer.position();
-    $("clock").textContent = formatTime(position, true);
+    const clock = $("clock");
+    const time = formatTime(position, true);
+    if (clock.textContent !== time) clock.textContent = time;
     const lanes = $("lanes");
     const wave = session.lanes[0]?.node.querySelector(".lane-wave");
     if (wave && mixer.duration) {
@@ -908,9 +920,8 @@ function frame() {
       lane.level.style.height = `${Math.round(mixer.level(lane.stem) * 100)}%`;
       lane.lit.style.clipPath = `inset(0 ${100 - played}% 0 0)`;
     }
-    if (!mixer.playing && $("play").classList.contains("playing")) renderTransport();
+    if (mixer.playing !== $("play").classList.contains("playing")) renderTransport();
   }
-  requestAnimationFrame(frame);
 }
 
 $("ab").addEventListener("click", toggleReference);
@@ -1391,7 +1402,6 @@ async function boot() {
   if (new URLSearchParams(location.hash.slice(1)).has("still")) onSnapshot(await api.get("/api/state"));
   else subscribe(onSnapshot, onProgress);
   whenNative(() => $("export").classList.toggle("hidden", !state.session));
-  requestAnimationFrame(frame);
 }
 
 boot();
