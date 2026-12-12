@@ -3,6 +3,7 @@ import http.server
 import json
 import threading
 import urllib.request
+from pathlib import Path
 
 import pytest
 
@@ -115,6 +116,47 @@ def test_cli_keeps_going_when_a_model_exits(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(cli.paths, "expose_ffmpeg", lambda: None)
     assert cli.main(["separate", str(song), "-o", str(tmp_path / "out")]) == 1
     assert "A model failed to load" in capsys.readouterr().err
+
+
+def test_cli_rejects_an_output_file_before_loading_models(tmp_path, monkeypatch, capsys):
+    from split import engine
+
+    song = tmp_path / "song.wav"
+    song.write_bytes(b"input")
+    monkeypatch.setattr(engine, "Runner", lambda: pytest.fail("should not start the engine"))
+    assert cli.main(["separate", str(song), "-o", str(song)]) == 2
+    assert "output folder" in capsys.readouterr().err
+    assert song.read_bytes() == b"input"
+
+
+@pytest.mark.parametrize("copy_only", [False, True])
+def test_cli_rolls_back_a_failed_export_and_finishes_the_batch(tmp_path, monkeypatch, capsys, copy_only):
+    from split import engine
+
+    class Runner:
+        def separate(self, request, emit):
+            work = Path(request["job_dir"])
+            (work / "vocals.wav").write_bytes(b"vocals")
+            if Path(request["source"]).name != "bad.wav":
+                (work / "instrumental.wav").write_bytes(b"instrumental")
+            return {"outputs": {"vocals": "vocals.wav", "instrumental": "instrumental.wav"}}
+
+    def unsupported(*args):
+        raise OSError("no hard links on this drive")
+
+    if copy_only:
+        monkeypatch.setattr(Path, "hardlink_to", unsupported)
+    monkeypatch.setattr(engine, "Runner", Runner)
+    bad, good, folder = tmp_path / "bad.wav", tmp_path / "good.wav", tmp_path / "out"
+    bad.touch()
+    good.touch()
+    assert cli.main(["separate", str(bad), str(good), "-o", str(folder), "--json"]) == 1
+    failed, done = map(json.loads, capsys.readouterr().out.splitlines())
+    assert failed["file"] == str(bad) and failed["error"]
+    assert done["file"] == str(good)
+    assert sorted(folder.iterdir()) == sorted(Path(path) for path in done["outputs"].values())
+    assert (folder / "good - vocals.wav").read_bytes() == b"vocals"
+    assert (folder / "good - instrumental.wav").read_bytes() == b"instrumental"
 
 
 def test_cli_parser_knows_every_task():

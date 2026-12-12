@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 
 PACKAGE_DIR = Path(__file__).resolve().parent
@@ -121,10 +122,43 @@ def readable_size(size: float) -> str:
 def free_stem_names(folder: Path, name: str, stems: list[str], fmt: str) -> dict[str, Path]:
     """Where each stem lands as "name - stem.fmt", numbering the name until nothing would be overwritten."""
     base, number = name, 1
-    while any((folder / f"{base} - {stem}.{fmt}").exists() for stem in stems):
+    while any((folder / f"{base} - {stem}.{fmt}").exists(follow_symlinks=False) for stem in stems):
         number += 1
         base = f"{name} ({number})"
     return {stem: folder / f"{base} - {stem}.{fmt}" for stem in stems}
+
+
+def export_stems(
+    source_dir: Path, outputs: dict[str, str], folder: Path, name: str, fmt: str, *, temporary: bool = False
+) -> dict[str, Path]:
+    """Claim each filename exclusively. On a collision, retry the whole song with the next free number."""
+    while True:
+        targets = free_stem_names(folder, name, list(outputs), fmt)
+        with ExitStack() as rollback:
+            for stem, target in targets.items():
+                source = source_dir / outputs[stem]
+                if temporary:
+                    # The CLI discards its work folder, so a link saves a full copy on the same drive.
+                    # Desktop exports must stay independent of the stems in the session.
+                    try:
+                        target.hardlink_to(source)
+                    except FileExistsError:
+                        break
+                    except OSError:
+                        pass  # another drive or a filesystem without hard links
+                    else:
+                        rollback.callback(target.unlink, missing_ok=True)
+                        continue
+                try:
+                    dest = target.open("xb")
+                except FileExistsError:
+                    break
+                rollback.callback(target.unlink, missing_ok=True)
+                with dest, source.open("rb") as src:
+                    shutil.copyfileobj(src, dest, 1 << 20)
+            else:
+                rollback.pop_all()
+                return targets
 
 
 def require_space(folder: Path, needed: int, purpose: str) -> None:

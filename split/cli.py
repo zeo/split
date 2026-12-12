@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shutil
 import sys
 import tempfile
 import urllib.request
@@ -139,12 +138,17 @@ def _separate(args: argparse.Namespace) -> int:
         os.environ["SPLIT_DEVICE"] = "cpu"
     paths.expose_ffmpeg()
 
+    try:
+        args.output.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        print(f"Could not create output folder {args.output}: {exc.strerror or exc}", file=sys.stderr)
+        return 2
+
     from .engine import Runner, classify_error
 
     runner = Runner()
     if not args.json:
         print(f"{task.label} / {tier} on {runner.device['name']}")
-    args.output.mkdir(parents=True, exist_ok=True)
     failures = 0
     for source in inputs:
 
@@ -170,6 +174,9 @@ def _separate(args: argparse.Namespace) -> int:
             }
             try:
                 result = runner.separate(request, emit)
+                targets = paths.export_stems(
+                    Path(work), result["outputs"], args.output, source.stem, args.format, temporary=True
+                )
             # audio-separator calls sys.exit on a model it cannot load
             except (Exception, SystemExit) as exc:
                 failures += 1
@@ -179,11 +186,7 @@ def _separate(args: argparse.Namespace) -> int:
                 else:
                     print(f"\n{source.name}: {message}", file=sys.stderr)
                 continue
-            written = {}
-            targets = paths.free_stem_names(args.output, source.stem, list(result["outputs"]), args.format)
-            for stem, name in result["outputs"].items():
-                shutil.move(Path(work) / name, targets[stem])
-                written[stem] = str(targets[stem])
+        written = {stem: str(target) for stem, target in targets.items()}
         if args.json:
             print(json.dumps({"file": str(source), "outputs": written}), flush=True)
         else:

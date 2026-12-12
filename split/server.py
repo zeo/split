@@ -408,12 +408,13 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
             raise HTTPException(409, "Stems are not ready")
         if not folder.is_dir():
             raise HTTPException(400, "Pick a folder that exists")
-        written = []
-        targets = paths.free_stem_names(folder, job["name"], list(job["outputs"]), job["format"])
-        for stem, name in job["outputs"].items():
-            shutil.copyfile(store().job_dir(job["id"]) / name, targets[stem])
-            written.append(str(targets[stem]))
-        return {"files": written}
+        try:
+            targets = paths.export_stems(
+                store().job_dir(job["id"]), job["outputs"], folder, job["name"], job["format"]
+            )
+        except OSError as exc:
+            raise HTTPException(500, f"Could not export {job['name']}: {exc.strerror or exc}") from exc
+        return {"files": [str(path) for path in targets.values()]}
 
     @app.post("/api/export", dependencies=[Depends(guard)])
     async def export_finished(request: Request) -> dict:

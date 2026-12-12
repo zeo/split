@@ -1,4 +1,5 @@
 import io
+import shutil
 import zipfile
 from pathlib import Path
 from urllib.parse import unquote
@@ -128,6 +129,62 @@ def test_export_all_writes_every_finished_job_without_overwriting(client, tmp_pa
     files = authed(client, "POST", "/api/export", json={"folder": str(export)}).json()["files"]
     assert len(files) == 2
     assert sorted(p.name for p in export.iterdir()) == ["Song (2) - vocals.wav", "Song - vocals.wav"]
+
+
+def test_export_retries_the_whole_set_if_a_name_is_taken_midway(client, tmp_path, monkeypatch):
+    from split import paths
+
+    song = song_in(tmp_path, "Song.wav")
+    spec = {"paths": [str(song)], "task": "vocals"}
+    job = wait_for(client.jobs, authed(client, "POST", "/api/jobs", json=spec).json()["jobs"][0]["id"])
+    export = tmp_path / "export"
+    export.mkdir()
+    taken = export / "Song - instrumental.wav"
+    choose = paths.free_stem_names
+
+    def race(*args):
+        targets = choose(*args)
+        # Another export wins the second stem just after this one picked its names.
+        if not taken.exists():
+            taken.write_bytes(b"other take")
+        return targets
+
+    monkeypatch.setattr(paths, "free_stem_names", race)
+    response = authed(client, "POST", f"/api/jobs/{job['id']}/export", json={"folder": str(export)})
+    assert response.status_code == 200
+    assert taken.read_bytes() == b"other take"
+    assert not (export / "Song - vocals.wav").exists()
+    assert [Path(p).name for p in response.json()["files"]] == [
+        "Song (2) - vocals.wav",
+        "Song (2) - instrumental.wav",
+    ]
+    for stem, file in job["outputs"].items():
+        target = export / f"Song (2) - {stem}.wav"
+        original = client.jobs.job_dir(job["id"]) / file
+        assert target.read_bytes() == original.read_bytes()
+        assert not target.samefile(original)
+
+
+def test_failed_export_cleans_up_only_this_songs_files(client, tmp_path, monkeypatch):
+    song = song_in(tmp_path, "Song.wav")
+    spec = {"paths": [str(song)], "task": "vocals"}
+    job = wait_for(client.jobs, authed(client, "POST", "/api/jobs", json=spec).json()["jobs"][0]["id"])
+    export = tmp_path / "export"
+    previous = song_in(export, "Song - vocals.wav")
+    copy = shutil.copyfileobj
+
+    def fill_disk(src, dest, length=0):
+        if Path(src.name).name == job["outputs"]["instrumental"]:
+            dest.write(b"partial")
+            raise OSError("disk full")
+        copy(src, dest, length)
+
+    monkeypatch.setattr(shutil, "copyfileobj", fill_disk)
+    response = authed(client, "POST", f"/api/jobs/{job['id']}/export", json={"folder": str(export)})
+    assert response.status_code == 500
+    assert "Could not export Song" in response.json()["detail"]
+    assert list(export.iterdir()) == [previous]
+    assert previous.read_bytes() == b"x"
 
 
 def test_upload_job(client):
