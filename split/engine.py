@@ -16,7 +16,9 @@ import types
 import urllib.error
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from . import media, paths, weights
 from .catalog import MODELS, Model, Step, plan
@@ -28,6 +30,7 @@ ORIGINAL = "original.flac"
 SHORTER_CHUNKS = "Ran with shorter chunks to fit in GPU memory"
 # a job writes float intermediates per model stem, so leave slack beyond the estimate
 SPARE = 256 << 20
+AVERAGE_FRAMES = 1 << 16
 
 
 class _Bar:
@@ -235,6 +238,27 @@ def keep_residue(step: Step, merged: dict[str, Path], out: Path) -> dict[str, Pa
     sf.write(kept[target], clean + step.keep * noise, rate, subtype="FLOAT")
     sf.write(kept[residue], (1 - step.keep) * noise, rate, subtype="FLOAT")
     return {**merged, **kept}
+
+
+def _average_stem(sources: list[Path], dest: Path, ensembler) -> None:
+    """Balanced ensembling is sample-local; spectral algorithms still need the whole track."""
+    import soundfile as sf
+
+    # A failed block must not leave a truncated stem. Close every handle before renaming.
+    with TemporaryDirectory(dir=dest.parent) as folder:
+        partial = Path(folder) / dest.name
+        with ExitStack() as stack:
+            tracks = [stack.enter_context(sf.SoundFile(path)) for path in sources]
+            rate, channels = tracks[-1].samplerate, tracks[0].channels
+            output = stack.enter_context(sf.SoundFile(partial, "w", rate, channels, subtype="FLOAT"))
+            while True:
+                # Keep every member in the average, even after EOF: the ensembler pads with silence.
+                waves = [track.read(AVERAGE_FRAMES, dtype="float32", always_2d=True).T for track in tracks]
+                combined = ensembler.ensemble(waves)
+                if not combined.size:
+                    break
+                output.write(combined.T)
+        partial.replace(dest)
 
 
 class Runner:
@@ -447,6 +471,11 @@ class Runner:
         ensembler = Ensembler(logging.getLogger("split.ensemble"), algorithm=step.algorithm)
         merged = {}
         for stem in results[0]:
+            if step.algorithm == "avg_wave":
+                path = out / f"{stem}.wav"
+                _average_stem([result[stem] for result in results], path, ensembler)
+                merged[stem] = path
+                continue
             waves = []
             for result in results:
                 data, rate = sf.read(result[stem], dtype="float32", always_2d=True)

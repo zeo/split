@@ -174,6 +174,53 @@ def test_balanced_ensemble_is_the_sample_average(tmp_path):
     assert np.abs(combined - np.mean(waves, axis=0)).max() < 1e-5
 
 
+@pytest.mark.parametrize("channels", [1, 2])
+def test_balanced_ensemble_streams_the_same_samples_across_unequal_tails(tmp_path, monkeypatch, channels):
+    from audio_separator.separator.ensembler import Ensembler
+
+    rng = np.random.default_rng(2)
+    sizes = (engine.AVERAGE_FRAMES, 11, 2 * engine.AVERAGE_FRAMES + 7)
+    waves = [rng.uniform(-1, 1, (n, channels)).astype(np.float32) for n in sizes]
+    step = Step(("a", "b", "c"), {"vocals": "vocals"})
+    whole = Ensembler(logging.getLogger("test")).ensemble([np.ascontiguousarray(w.T) for w in waves])
+    original = Ensembler.ensemble
+    widths = []
+
+    def track(self, blocks):
+        widths.append(max(block.shape[1] for block in blocks))
+        return original(self, blocks)
+
+    monkeypatch.setattr(Ensembler, "ensemble", track)
+    merged = engine.Runner._combine(None, step, write_members(tmp_path, waves), tmp_path / "out")
+    actual, rate = sf.read(merged["vocals"], dtype="float32", always_2d=True)
+    assert rate == 44100
+    assert max(widths) <= engine.AVERAGE_FRAMES
+    assert actual.tobytes() == whole.T.astype(np.float32).tobytes()
+
+
+def test_failed_balanced_blend_does_not_replace_a_complete_stem(tmp_path, monkeypatch):
+    from audio_separator.separator.ensembler import Ensembler
+
+    monkeypatch.setattr(engine, "AVERAGE_FRAMES", 8)
+    original = Ensembler.ensemble
+
+    def fail_on_tail(self, blocks):
+        if blocks[0].shape[1] < 8:
+            raise OSError("second block failed")
+        return original(self, blocks)
+
+    monkeypatch.setattr(Ensembler, "ensemble", fail_on_tail)
+    out = tmp_path / "out"
+    out.mkdir()
+    dest = out / "vocals.wav"
+    dest.write_bytes(b"previous")
+    members = write_members(tmp_path, [np.zeros((11, 2), np.float32)] * 2)
+    with pytest.raises(OSError, match="second block"):
+        engine.Runner._combine(None, Step(("a", "b"), {"vocals": "vocals"}), members, out)
+    assert list(out.iterdir()) == [dest]
+    assert dest.read_bytes() == b"previous"
+
+
 def test_clear_ensemble_keeps_less_energy_than_deep(tmp_path):
     t = np.arange(44100 * 2) / 44100
     rng = np.random.default_rng(2)
