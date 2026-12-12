@@ -230,13 +230,32 @@ def keep_residue(step: Step, merged: dict[str, Path], out: Path) -> dict[str, Pa
 
     target, residue = list(step.outputs)[:2]
     out.mkdir(parents=True, exist_ok=True)
-    clean, rate = sf.read(merged[target], dtype="float32", always_2d=True)
-    noise, _ = sf.read(merged[residue], dtype="float32", always_2d=True)
-    frames = min(len(clean), len(noise))
-    clean, noise = clean[:frames], noise[:frames]
     kept = {target: out / f"{target}.wav", residue: out / f"{residue}.wav"}
-    sf.write(kept[target], clean + step.keep * noise, rate, subtype="FLOAT")
-    sf.write(kept[residue], (1 - step.keep) * noise, rate, subtype="FLOAT")
+    with TemporaryDirectory(dir=out) as folder:
+        staged = {key: Path(folder) / path.name for key, path in kept.items()}
+        with ExitStack() as stack:
+            source = stack.enter_context(sf.SoundFile(merged[target]))
+            residual = stack.enter_context(sf.SoundFile(merged[residue]))
+
+            def writer(stem: str, channels: int):
+                stream = sf.SoundFile(staged[stem], "w", source.samplerate, channels, subtype="FLOAT")
+                return stack.enter_context(stream)
+
+            signal = writer(target, max(source.channels, residual.channels))
+            remainder = writer(residue, residual.channels)
+            while True:
+                clean = source.read(AVERAGE_FRAMES, dtype="float32", always_2d=True)
+                noise = residual.read(AVERAGE_FRAMES, dtype="float32", always_2d=True)
+                # Unlike averaging, mild denoise stops at the shorter input; don't pad the tail.
+                frames = min(len(clean), len(noise))
+                noise = noise[:frames]
+                returned = step.keep * noise
+                signal.write(clean[:frames] + returned)
+                remainder.write(returned if step.keep == 0.5 else (1 - step.keep) * noise)
+                if frames < AVERAGE_FRAMES:
+                    break
+        for key, path in kept.items():
+            staged[key].replace(path)
     return {**merged, **kept}
 
 

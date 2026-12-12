@@ -162,6 +162,54 @@ def write_members(tmp_path, waves):
     return results
 
 
+@pytest.mark.parametrize(("frames", "keep"), [((27, 21), 0.5), ((16, 25), 0.2)])
+def test_residue_stops_at_shorter_stem_and_broadcasts_mono(tmp_path, monkeypatch, frames, keep):
+    rng = np.random.default_rng(42)
+    clean = rng.standard_normal((frames[0], 1)).astype("float32")
+    noise = rng.standard_normal((frames[1], 2)).astype("float32")
+    stems = {"clean": tmp_path / "clean.wav", "noise": tmp_path / "noise.wav"}
+    sf.write(stems["clean"], clean, 44100, subtype="FLOAT")
+    sf.write(stems["noise"], noise, 48000, subtype="FLOAT")
+    step = Step(("denoise",), {"clean": "clean", "noise": "noise"}, keep=keep)
+    monkeypatch.setattr(engine, "AVERAGE_FRAMES", 8)
+    read = sf.SoundFile.read
+    widths = []
+
+    def track(self, frames=-1, **kwargs):
+        widths.append(frames)
+        return read(self, frames, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sf.SoundFile, "read", track)
+        result = engine.keep_residue(step, stems, tmp_path / "kept")
+    assert widths and all(0 < width <= 8 for width in widths)
+    n = min(frames)
+    for name, expected in (("clean", clean[:n] + keep * noise[:n]), ("noise", (1 - keep) * noise[:n])):
+        actual, rate = sf.read(result[name], dtype="float32", always_2d=True)
+        assert rate == 44100 and actual.shape == expected.shape
+        assert actual.tobytes() == expected.tobytes()
+
+
+def test_residue_write_failure_does_not_publish_partial_stems(tmp_path, monkeypatch):
+    stems = {"clean": tmp_path / "clean.wav", "noise": tmp_path / "noise.wav"}
+    for path in stems.values():
+        sf.write(path, np.zeros(13), 44100, subtype="FLOAT")
+    step = Step(("denoise",), {"clean": "clean", "noise": "noise"}, keep=0.5)
+    monkeypatch.setattr(engine, "AVERAGE_FRAMES", 8)
+    write = sf.SoundFile.write
+
+    def fail_on_tail(self, data):
+        if len(data) < 8:
+            raise OSError("second block failed")
+        return write(self, data)
+
+    monkeypatch.setattr(sf.SoundFile, "write", fail_on_tail)
+    out = tmp_path / "kept"
+    with pytest.raises(OSError, match="second block"):
+        engine.keep_residue(step, stems, out)
+    assert not list(out.iterdir())
+
+
 def test_balanced_ensemble_is_the_sample_average(tmp_path):
     rng = np.random.default_rng(1)
     waves = [rng.uniform(-0.5, 0.5, (4410, 2)).astype(np.float32) for _ in range(3)]
