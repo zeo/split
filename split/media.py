@@ -7,8 +7,10 @@ import re
 import subprocess
 import sys
 from collections.abc import Iterable
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 import soundfile as sf
@@ -21,6 +23,7 @@ MEDIA_TYPES = {"wav": "audio/wav", "flac": "audio/flac", "mp3": "audio/mpeg"}
 EXTENSIONS = tuple("mp3 wav flac ogg opus m4a aac aif aiff wma mp4 mkv mov webm".split())
 MAX_FILES = 500
 PEAK_BUCKETS = 2400
+MIX_FRAMES = 1 << 16
 # -0.1 dBFS, leaving room for overshoot when resampling back to the source rate
 CEILING = 0.989
 
@@ -110,21 +113,48 @@ def encode(wav: Path, dest: Path, fmt: str, source: Source, gain: float = 1.0) -
         raise MediaError(f"Could not encode {dest.name}: {reason}")
 
 
+def _mix_blocks(tracks: list[tuple[sf.SoundFile, float]], output: sf.SoundFile) -> None:
+    # Reuse a scratch block per channel count. Mono broadcasts over stereo as in a full-array sum.
+    capacity = min(MIX_FRAMES, max(track.frames for track, _ in tracks)) or 1
+    widths = {track.channels for track, _ in tracks}
+    scratch = {n: np.empty((capacity, n), dtype="float32") for n in widths}
+    total = np.empty_like(scratch[output.channels])
+    while True:
+        used = 0
+        for index, (track, gain) in enumerate(tracks):
+            block = scratch[track.channels]
+            data = track.read(out=block)
+            used = max(used, len(data))
+            if gain != 1.0:
+                data *= gain
+            block[len(data) :] = 0  # shorter stems contribute silence
+            if index == 0:
+                total[:] = block
+            else:
+                total += block
+        if used:
+            output.write(total[:used])
+        if used < capacity:
+            return
+
+
 def mix(sources: list[Path], dest: Path, gains: list[float] | None = None) -> Source:
     """Sum stems sample-by-sample, each scaled by its gain; folds model outputs and renders mixdowns."""
-    total = None
-    for path, gain in zip(sources, gains or [1.0] * len(sources), strict=True):
-        data, rate = sf.read(path, dtype="float32", always_2d=True)
-        data *= gain
-        if total is None:
-            total = data
-        else:
-            length = max(len(total), len(data))
-            total = np.pad(total, ((0, length - len(total)), (0, 0))) + np.pad(
-                data, ((0, length - len(data)), (0, 0))
-            )
-    sf.write(dest, total, rate, subtype="FLOAT")
-    return Source(sample_rate=rate, channels=total.shape[1], duration=len(total) / rate)
+    # Stage beside the destination: a late read/write failure must never publish a partial mix.
+    with TemporaryDirectory(dir=dest.parent) as folder:
+        partial = Path(folder) / dest.name
+        with ExitStack() as stack:
+            tracks = [
+                (stack.enter_context(sf.SoundFile(path)), gain)
+                for path, gain in zip(sources, gains or [1.0] * len(sources), strict=True)
+            ]
+            channels = max(track.channels for track, _ in tracks)
+            rate = tracks[-1][0].samplerate
+            output = stack.enter_context(sf.SoundFile(partial, "w", rate, channels, subtype="FLOAT"))
+            _mix_blocks(tracks, output)
+            frames = output.frames
+        partial.replace(dest)
+    return Source(sample_rate=rate, channels=channels, duration=frames / rate)
 
 
 def peak(wav: Path) -> float:

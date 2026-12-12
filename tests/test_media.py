@@ -94,6 +94,46 @@ def test_mix_sums_stems_sample_by_sample(tmp_path):
     assert total[-1, 0] == pytest.approx(0.25)
 
 
+@pytest.mark.parametrize("channels", [(1, 1, 1), (2, 1, 2), (1, 2, 2)])
+def test_mix_preserves_float_samples_across_blocks(tmp_path, monkeypatch, channels):
+    monkeypatch.setattr(media, "MIX_FRAMES", 4)
+    rng = np.random.default_rng(42)
+    sources = [tmp_path / name for name in ("a.wav", "b.flac", "c.wav")]
+    gains = [1.75, 0.625, 1.0]
+    padded = []
+    for i, length in enumerate((7, 11, 8)):
+        data = rng.uniform(-0.9, 0.9, (length, channels[i])).astype("float32")
+        sf.write(sources[i], data, 48000, subtype="PCM_24" if i == 1 else "FLOAT")
+        decoded, _ = sf.read(sources[i], dtype="float32", always_2d=True)
+        padded.append(np.pad(decoded * gains[i], ((0, 11 - length), (0, 0))))
+    expected = padded[0] + padded[1] + padded[2]
+    dest = tmp_path / "mix.wav"
+    info = media.mix(sources, dest, gains)
+    actual, _ = sf.read(dest, dtype="float32", always_2d=True)
+    assert info == media.Source(48000, max(channels), 11 / 48000)
+    assert sf.info(dest).subtype == "FLOAT"
+    assert actual.tobytes() == expected.tobytes()
+
+
+def test_mix_discards_partial_output_on_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr(media, "MIX_FRAMES", 4)
+    source, dest = tmp_path / "source.wav", tmp_path / "mix.wav"
+    sf.write(source, np.zeros(13), 44100)
+    dest.write_bytes(b"previous")
+    write = sf.SoundFile.write
+
+    def fail_after_one_block(file, data):
+        if file.frames:
+            raise OSError("disk full")
+        write(file, data)
+
+    monkeypatch.setattr(sf.SoundFile, "write", fail_after_one_block)
+    with pytest.raises(OSError, match="disk full"):
+        media.mix([source], dest)
+    assert dest.read_bytes() == b"previous"
+    assert set(tmp_path.iterdir()) == {source, dest}
+
+
 def test_peaks_cover_the_whole_file(tmp_path):
     path = tone(tmp_path / "in.wav", rate=44100, channels=2, seconds=2)
     data = media.peaks(path, buckets=100)
