@@ -353,16 +353,15 @@ class Jobs:
                     return None
                 if self.pending:
                     return self.pending.popleft()
-            self._idle()
-
-    def _idle(self) -> None:
-        if not self.supervisor.alive():
-            with self.lock:
-                self.lock.wait(0.5)
-            return
-        event = self.supervisor.receive(0.5)
-        if event is not None and event["type"] in ("ready", "fatal"):
-            self._note(event)
+                # Only the initial ready/fatal handshake arrives without a request.
+                # Afterwards, submit, download and stop wake this same condition.
+                worker = self.supervisor
+                if worker.device is not None or worker.fatal is not None or not worker.alive():
+                    self.lock.wait()
+                    continue
+            event = worker.receive(0.5)
+            if event is not None and event["type"] in ("ready", "fatal"):
+                self._note(event)
 
     def _note(self, event: dict) -> None:
         with self.lock:

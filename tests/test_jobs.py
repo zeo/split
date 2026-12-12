@@ -1,4 +1,5 @@
 import json
+import threading
 import time
 from pathlib import Path
 
@@ -18,6 +19,32 @@ def spec(source, **extra):
         "format": "wav",
         **extra,
     }
+
+
+def test_warm_worker_sleeps_until_work_or_shutdown(make_jobs, tmp_path, monkeypatch):
+    jobs = make_jobs()
+    waiting = threading.Event()
+    timeouts = []
+    wait = jobs.lock.wait
+
+    def track_wait(timeout=None):
+        if threading.current_thread() is jobs._thread:
+            timeouts.append(timeout)
+            waiting.set()
+        return wait(timeout)
+
+    monkeypatch.setattr(jobs.lock, "wait", track_wait)
+    jobs.start()
+    assert waiting.wait(2)
+    assert jobs.supervisor.device["kind"] == "cpu"
+    waiting.clear()
+    record = jobs.submit(spec(tmp_path / "a.wav"))
+    assert wait_for(jobs, record["id"])["status"] == "done"
+    assert waiting.wait(2)
+    assert all(timeout is None for timeout in timeouts)
+    jobs.stop()
+    jobs._thread.join(2)
+    assert not jobs._thread.is_alive()
 
 
 def test_job_runs_to_done_and_persists(make_jobs, tmp_path):
