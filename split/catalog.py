@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 
 HF = "https://huggingface.co"
+FORMATS = ("wav", "flac", "mp3")
 
 
 @dataclass(frozen=True)

@@ -10,7 +10,7 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
-from . import __version__, catalog, media, paths
+from . import __version__, catalog, paths
 
 
 def _human(size: int) -> str:
@@ -30,7 +30,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("-t", "--task", default="vocals", choices=list(catalog.TASKS))
     run.add_argument("-q", "--tier", help="quality tier; defaults to the task's best")
     run.add_argument("-s", "--stems", nargs="+", help="only write these stems")
-    run.add_argument("-f", "--format", default="wav", choices=media.FORMATS)
+    run.add_argument("-f", "--format", default="wav", choices=catalog.FORMATS)
     run.add_argument("--isolate", action="store_true", help="cleanup tasks: isolate vocals first")
     run.add_argument("--lead-back", action="store_true", help="vocals: split lead and back vocals")
     run.add_argument(
@@ -123,6 +123,8 @@ def _separate(args: argparse.Namespace) -> int:
         print(f"{task.label} stems are: {', '.join(allowed)}", file=sys.stderr)
         return 2
     stems = [s for s in allowed if not args.stems or s in args.stems]
+    from . import media
+
     try:
         inputs = media.collect(args.inputs)
     except media.MediaError as exc:

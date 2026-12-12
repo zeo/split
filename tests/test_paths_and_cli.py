@@ -1,13 +1,15 @@
 import hashlib
 import http.server
 import json
+import subprocess
+import sys
 import threading
 import urllib.request
 from pathlib import Path
 
 import pytest
 
-from split import catalog, cli, paths, weights
+from split import catalog, cli, media, paths, weights
 
 REAL_URLOPEN = urllib.request.urlopen
 
@@ -72,6 +74,17 @@ def test_cli_lists_models(capsys):
     assert "Aggressive" in out
 
 
+def test_cli_lists_models_without_loading_audio_libraries():
+    # A fresh interpreter keeps the suite's own imports out of the measurement.
+    script = """
+import sys
+sys.modules["numpy"] = sys.modules["soundfile"] = None
+from split.cli import main
+raise SystemExit(main(["models"]))
+"""
+    subprocess.run([sys.executable, "-c", script], check=True, capture_output=True)
+
+
 def test_cli_rejects_unknown_stems(tmp_path, capsys):
     song = tmp_path / "a.wav"
     song.write_bytes(b"x")
@@ -93,7 +106,7 @@ def test_cli_rejects_unknown_tier(tmp_path):
 def test_cli_takes_tier_labels_from_the_app(tmp_path, monkeypatch, capsys):
     song = tmp_path / "a.wav"
     song.write_bytes(b"x")
-    monkeypatch.setattr(cli.media, "collect", lambda inputs: [])
+    monkeypatch.setattr(media, "collect", lambda inputs: [])
     assert cli.main(["separate", str(song), "--task", "denoise", "--tier", "Aggressive"]) == 2
     assert "no audio" in capsys.readouterr().err
     assert cli.main(["separate", str(song), "--task", "denoise", "--tier", "loud"]) == 2
@@ -200,7 +213,7 @@ def test_cli_waits_its_turn_while_the_app_is_separating(tmp_path, monkeypatch, c
     song.write_bytes(b"x")
     # the app answers on loopback, which the offline guard would refuse
     monkeypatch.setattr(urllib.request, "urlopen", REAL_URLOPEN)
-    monkeypatch.setattr(cli.media, "collect", lambda inputs: [song])
+    monkeypatch.setattr(media, "collect", lambda inputs: [song])
     monkeypatch.setattr(cli.paths, "expose_ffmpeg", lambda: (_ for _ in ()).throw(RuntimeError("ran")))
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), State) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()

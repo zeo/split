@@ -15,10 +15,10 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import soundfile as sf
 
+from .catalog import FORMATS as FORMATS
 from .paths import ffmpeg_bin
 
 WORK_RATE = 44100
-FORMATS = ("wav", "flac", "mp3")
 MEDIA_TYPES = {"wav": "audio/wav", "flac": "audio/flac", "mp3": "audio/mpeg"}
 EXTENSIONS = tuple("mp3 wav flac ogg opus m4a aac aif aiff wma mp4 mkv mov webm".split())
 MAX_FILES = 500
