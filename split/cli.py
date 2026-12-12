@@ -171,6 +171,7 @@ def _separate(args: argparse.Namespace) -> int:
                 "format": args.format,
                 "original": False,
                 "lossless": False,
+                "waveforms": False,
             }
             try:
                 result = runner.separate(request, emit)

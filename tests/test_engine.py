@@ -1,3 +1,4 @@
+import json
 import logging
 import shutil
 
@@ -5,7 +6,7 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from split import engine
+from split import cli, engine
 from split.catalog import MODELS, Step
 
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is not installed")
@@ -71,12 +72,29 @@ def test_stems_sum_to_the_original_at_the_source_shape(monkeypatch, tmp_path):
 
     assert set(result["outputs"]) == set(stems)
     assert not (job_dir / "work").exists()
+    assert (job_dir / "peaks" / "original.json").is_file()
     for name in result["outputs"].values():
         info = sf.info(job_dir / name)
         assert (info.samplerate, info.channels) == (48000, 1)
         assert (job_dir / "peaks" / f"{name.split('.')[0]}.json").is_file()
     original, _ = sf.read(job_dir / result["original"], dtype="float64", always_2d=True)
     assert np.abs(total(job_dir, result["outputs"].values()) - original).max() < 1e-4
+
+
+@needs_ffmpeg
+def test_cli_exports_audio_without_rendering_waveforms(monkeypatch, tmp_path, capsys):
+    runner = fake_runner(monkeypatch)
+    monkeypatch.setattr(engine, "Runner", lambda: runner)
+    monkeypatch.setattr(engine.media, "write_peaks", lambda *_: pytest.fail("unused CLI waveform"))
+    source = song(tmp_path / "in.wav")
+    out = tmp_path / "out"
+
+    assert cli.main(["separate", str(source), "-o", str(out), "--stems", "vocals", "--json"]) == 0
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    target = out / "in - vocals.wav"
+    assert events[-2]["detail"] == "Wrote vocals"
+    assert events[-1] == {"file": str(source), "outputs": {"vocals": str(target)}}
+    assert list(out.iterdir()) == [target]
 
 
 @needs_ffmpeg

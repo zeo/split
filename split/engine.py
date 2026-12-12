@@ -387,8 +387,9 @@ class Runner:
                 finals.setdefault(final, []).append(merged[stem])
 
         progress("encode", "Finishing stems")
-        peaks_dir = job_dir / "peaks"
-        peaks_dir.mkdir(exist_ok=True)
+        peaks_dir = job_dir / "peaks" if request.get("waveforms", True) else None
+        if peaks_dir is not None:
+            peaks_dir.mkdir(exist_ok=True)
         sources: dict[str, Path] = {}
         for stem in wanted:
             parts = finals[stem]
@@ -415,7 +416,8 @@ class Runner:
             media.encode(wav, job_dir / name, codec, source, gain)
             if lossless and key in outputs:
                 media.encode(wav, lossless / f"{key}.flac", "flac", source, gain)
-            media.write_peaks(wav, peaks_dir / f"{key}.json")
+            if peaks_dir is not None:
+                media.write_peaks(wav, peaks_dir / f"{key}.json")
             return key
 
         # each encode is its own single-threaded ffmpeg, so running them side by side cuts mp3 and flac most
