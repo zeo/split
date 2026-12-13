@@ -93,6 +93,15 @@ export class Mixer {
       } else {
         const response = await fetch(url);
         if (!response.ok) throw new Error(`the ${stem} track answered ${response.status}`);
+        // The user may have switched songs while this lane was still waiting for headers.
+        if (generation !== this.generation) {
+          try {
+            await response.body?.cancel();
+          } catch {
+            // The abandoned stream may already have failed.
+          }
+          return;
+        }
         const bytes = await response.arrayBuffer();
         if (generation !== this.generation) return;
         channel.buffer = await context.decodeAudioData(bytes);

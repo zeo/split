@@ -285,3 +285,56 @@ test("meters use the entire analyser block, including a muted lane's fading tail
   assert.equal(mixer.level("vocals"), 0);
   assert.equal(reads, 3);
 });
+
+test("a lane queued behind another song releases its stale body without buffering it", async (t) => {
+  const delayed = Promise.withResolvers();
+  const ready = [];
+  let cancelled = 0;
+  t.mock.method(globalThis, "fetch", async (url) =>
+    url === "old" ? delayed.promise : new Response(new Uint8Array(8)));
+  const load = (url) => mixer.load([{ stem: "vocals", url }], 30, () => ready.push(url));
+  const pending = load("old");
+  assert.equal(await load("new"), true);
+  delayed.resolve(new Response(new ReadableStream({
+    start(controller) { controller.enqueue(new Uint8Array(8)); },
+    pull(controller) { controller.close(); },
+    cancel() { cancelled++; },
+  })));
+  assert.equal(await pending, false);
+  assert.equal(cancelled, 1);
+  assert.deepEqual(ready, ["new"]);
+  assert.equal(mixer.channels.get("vocals").buffer.duration, 30);
+});
+
+test("closing during a body read still skips the obsolete decode", async (t) => {
+  const body = Promise.withResolvers();
+  let started = false;
+  t.mock.method(globalThis, "fetch", async () => ({
+    ok: true,
+    arrayBuffer() {
+      started = true;
+      return body.promise;
+    },
+  }));
+  t.mock.method(mixer.context, "decodeAudioData", () => assert.fail("stale decode"));
+  const pending = mixer.load([{ stem: "vocals", url: "old" }], 30);
+  await settle();
+  assert.equal(started, true);
+  mixer.dispose();
+  body.resolve(new ArrayBuffer(8));
+  assert.equal(await pending, false);
+});
+
+test("failing to cancel an abandoned body does not fail the new session", async (t) => {
+  const delayed = Promise.withResolvers();
+  t.mock.method(globalThis, "fetch", async (url) =>
+    url === "old" ? delayed.promise : new Response(new Uint8Array(8)));
+  const load = (url) => mixer.load([{ stem: "vocals", url }], 30);
+  const old = load("old");
+  assert.equal(await load("new"), true);
+  delayed.resolve(new Response(new ReadableStream({
+    cancel() { throw new Error("old stream closed"); },
+  })));
+  assert.equal(await old, false);
+  assert.equal(mixer.channels.get("vocals").buffer.duration, 30);
+});
