@@ -13,8 +13,9 @@ import sys
 import threading
 import uuid
 import zipfile
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
+from tempfile import SpooledTemporaryFile
 from weakref import WeakValueDictionary
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -75,7 +76,12 @@ def _validate(spec: dict) -> dict:
     }
 
 
-def _save_upload(upload, dest: Path) -> None:
+def _save_upload(upload, dest: Path, previous=None) -> None:
+    # The form holds all multipart spools until the batch returns. Release only
+    # the previous, already queued file here, off the event loop, before copying more.
+    if previous is not upload and isinstance(previous, SpooledTemporaryFile):
+        with suppress(OSError):
+            previous.close()
     with dest.open("wb") as fh:
         shutil.copyfileobj(upload, fh, 1 << 20)
 
@@ -264,11 +270,12 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
                 raise HTTPException(400, "Attach at least one file")
             inbox = store().root / "uploads"
             inbox.mkdir(exist_ok=True)
-            for upload in uploads:
+            for index, upload in enumerate(uploads):
                 # only a plain extension survives, so a crafted name cannot reach an ntfs stream or a device
                 suffix = Path(upload.filename or "").suffix.lower()
                 dest = inbox / f"{uuid.uuid4().hex}{suffix if _SUFFIX.fullmatch(suffix) else ''}"
-                await asyncio.to_thread(_save_upload, upload.file, dest)
+                previous = uploads[index - 1].file if index else None
+                await asyncio.to_thread(_save_upload, upload.file, dest, previous)
                 created.append(
                     store().submit(
                         {

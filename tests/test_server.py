@@ -3,6 +3,7 @@ import threading
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from tempfile import SpooledTemporaryFile
 from urllib.parse import unquote
 
 import numpy as np
@@ -290,6 +291,56 @@ def test_failed_export_cleans_up_only_this_songs_files(client, tmp_path, monkeyp
     assert "Could not export Song" in response.json()["detail"]
     assert list(export.iterdir()) == [previous]
     assert previous.read_bytes() == b"x"
+
+
+@pytest.mark.parametrize("size", [0, 65536, (1 << 20) + 37])
+def test_save_upload_releases_only_the_previous_parser_spool(tmp_path, size):
+    payload = b"x" * size
+    first, second = tmp_path / "a.wav", tmp_path / "b.wav"
+    with (
+        SpooledTemporaryFile(max_size=1 << 20, dir=tmp_path) as previous,
+        SpooledTemporaryFile(max_size=1, dir=tmp_path) as current,
+    ):
+        previous.write(payload)
+        previous.seek(0)
+        current.write(b"more")
+        current.seek(0)
+        server._save_upload(previous, first)
+        assert not previous.closed
+        server._save_upload(current, second, previous)
+        assert previous.closed and not current.closed
+        assert first.read_bytes() == payload
+        assert second.read_bytes() == b"more"
+        current.seek(0)
+        server._save_upload(current, second, current)
+        assert not current.closed and second.read_bytes() == b"more"
+
+
+def test_failed_copy_keeps_the_current_spool_and_close_errors_do_not_block_the_next(tmp_path, monkeypatch):
+    dest = tmp_path / "copy.wav"
+
+    def interrupted(*args):
+        raise OSError("interrupted")
+
+    with (
+        SpooledTemporaryFile(max_size=1, dir=tmp_path) as previous,
+        SpooledTemporaryFile(max_size=1, dir=tmp_path) as current,
+    ):
+        current.write(b"audio")
+        current.seek(0)
+        with monkeypatch.context() as patch:
+            patch.setattr(current, "read", interrupted)
+            with pytest.raises(OSError, match="interrupted"):
+                server._save_upload(current, dest)
+        assert not current.closed
+        with monkeypatch.context() as patch:
+            patch.setattr(previous, "close", interrupted)
+            server._save_upload(current, dest, previous)
+        assert dest.read_bytes() == b"audio"
+
+    unrelated = io.BytesIO(b"stream")
+    server._save_upload(io.BytesIO(b"more"), dest, unrelated)
+    assert not unrelated.closed and dest.read_bytes() == b"more"
 
 
 def test_upload_job(client):
