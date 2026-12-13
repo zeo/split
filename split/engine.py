@@ -14,7 +14,7 @@ import time
 import traceback
 import types
 import urllib.error
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
 from pathlib import Path
@@ -350,6 +350,38 @@ def _deep_stereo(sources: list[Path], dest: Path, ensembler) -> bool:
     return True
 
 
+def _channel_first(track):
+    """Read the whole-track ensembler's input without a second full interleaved copy."""
+    import numpy as np
+
+    if track.channels == 1 or track.frames <= AVERAGE_FRAMES:
+        return np.ascontiguousarray(track.read(dtype="float32", always_2d=True).T)
+    wave = np.empty((track.channels, track.frames), dtype="float32")
+    scratch = np.empty((AVERAGE_FRAMES, track.channels), dtype="float32")
+    for start in range(0, track.frames, AVERAGE_FRAMES):
+        block = scratch[: track.frames - start]
+        count = track.buffer_read_into(block, "float32")
+        wave[:, start : start + count] = block[:count].T
+        if count < len(block):
+            # A short read must not expose the unfilled tail or retain the oversized allocation.
+            return wave[:, : start + count].copy()
+    return wave
+
+
+def _whole_stem(sources: Iterable[Path], dest: Path, ensembler) -> None:
+    """Keep full arrays within one stem, not across the next blend."""
+    import soundfile as sf
+
+    waves = []
+    for source in sources:
+        with sf.SoundFile(source) as track:
+            rate = track.samplerate
+            waves.append(_channel_first(track))
+    combined = ensembler.ensemble(waves)
+    del waves  # soundfile may need another interleaved copy while writing
+    sf.write(dest, combined.T, rate, subtype="FLOAT")
+
+
 class Runner:
     def __init__(self) -> None:
         self.device = describe_device()
@@ -562,8 +594,6 @@ class Runner:
     def _combine(self, step: Step, results: list[dict[str, Path]], out: Path) -> dict[str, Path]:
         if len(results) == 1:
             return results[0]
-        import numpy as np
-        import soundfile as sf
         from audio_separator.separator.ensembler import Ensembler
 
         out.mkdir(parents=True, exist_ok=True)
@@ -580,13 +610,8 @@ class Runner:
                 if _deep_stereo([result[stem] for result in results], path, ensembler):
                     merged[stem] = path
                     continue
-            waves = []
-            for result in results:
-                data, rate = sf.read(result[stem], dtype="float32", always_2d=True)
-                waves.append(np.ascontiguousarray(data.T))
-            combined = ensembler.ensemble(waves)
             path = out / f"{stem}.wav"
-            sf.write(path, combined.T, rate, subtype="FLOAT")
+            _whole_stem((result[stem] for result in results), path, ensembler)
             merged[stem] = path
         return merged
 

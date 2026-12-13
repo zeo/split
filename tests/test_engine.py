@@ -480,6 +480,78 @@ def test_deep_blend_discards_partial_output_on_failure(tmp_path, monkeypatch):
     assert dest.read_bytes() == b"previous"
 
 
+@pytest.mark.parametrize(("frames", "channels"), [(19, 1), (0, 2), (8, 2), (9, 2), (19, 2), (24, 4)])
+def test_whole_track_transposes_in_bounded_blocks(tmp_path, monkeypatch, frames, channels):
+    monkeypatch.setattr(engine, "AVERAGE_FRAMES", 8)
+    data = np.random.default_rng(42).standard_normal((frames, channels), dtype=np.float32)
+    path = tmp_path / "input.wav"
+    sf.write(path, data, 44100, subtype="FLOAT")
+    read = sf.SoundFile.buffer_read_into
+    seen = []
+
+    def observe(track, block, dtype):
+        seen.append((block.ctypes.data, len(block)))
+        return read(track, block, dtype)
+
+    monkeypatch.setattr(sf.SoundFile, "buffer_read_into", observe)
+    with sf.SoundFile(path) as track:
+        actual = engine._channel_first(track)
+    assert actual.flags.c_contiguous
+    assert actual.shape == (channels, frames)
+    assert actual.tobytes() == data.T.tobytes()
+    if channels > 1 and frames > 8:
+        assert len({address for address, _ in seen}) == 1
+        assert [size for _, size in seen] == [min(8, frames - start) for start in range(0, frames, 8)]
+
+
+@pytest.mark.parametrize("cut", [0, 11])
+def test_whole_track_does_not_blend_an_unread_tail(tmp_path, monkeypatch, cut):
+    monkeypatch.setattr(engine, "AVERAGE_FRAMES", 8)
+    data = np.arange(38, dtype="float32").reshape(19, 2)
+    path = tmp_path / "input.wav"
+    sf.write(path, data, 44100, subtype="FLOAT")
+    read = sf.SoundFile.buffer_read_into
+
+    def stop_short(track, block, dtype):
+        return read(track, block[: cut - track.tell()], dtype)
+
+    monkeypatch.setattr(sf.SoundFile, "buffer_read_into", stop_short)
+    with sf.SoundFile(path) as track:
+        actual = engine._channel_first(track)
+    assert actual.flags.c_contiguous
+    assert actual.flags.owndata
+    assert actual.tobytes() == data[:cut].T.tobytes()
+
+
+def test_whole_stem_drops_blend_inputs_before_writing(tmp_path, monkeypatch):
+    import gc
+    import weakref
+
+    sources = [tmp_path / "a.wav", tmp_path / "b.wav"]
+    for i, path in enumerate(sources):
+        sf.write(path, np.full((19 - i, 2), 0.25), 44100 + i, subtype="FLOAT")
+    refs = []
+
+    class Copy:
+        def ensemble(self, waves):
+            refs.extend(weakref.ref(wave) for wave in waves)
+            return waves[0].copy()
+
+    write = sf.write
+
+    def observe(path, data, rate, **kwargs):
+        gc.collect()
+        assert len(refs) == 2 and all(ref() is None for ref in refs)
+        write(path, data, rate, **kwargs)
+
+    monkeypatch.setattr(sf, "write", observe)
+    dest = tmp_path / "out.wav"
+    engine._whole_stem(iter(sources), dest, Copy())
+    actual, rate = sf.read(dest)
+    assert rate == 44101 and actual.shape == (19, 2)
+    assert np.all(actual == 0.25)
+
+
 def test_clear_ensemble_keeps_less_energy_than_deep(tmp_path):
     t = np.arange(44100 * 2) / 44100
     rng = np.random.default_rng(2)
