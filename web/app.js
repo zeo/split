@@ -1,4 +1,4 @@
-import { api, native, subscribe, whenNative } from "./api.js";
+import { api, native, subscribe, waveform, whenNative } from "./api.js";
 import { drawWave, formatTime, observeLanes, playbackFrames, rulerRenderer, TimelineDrag } from "./lanes.js";
 import { Mixer } from "./mixer.js";
 import { StagedList, queueProgress, stepsForStems, syncJobRows, updateTaskLabel } from "./staging.js";
@@ -636,6 +636,7 @@ function closeSession() {
   if (!state.session) return;
   timelineDrag.cancel();
   mixer.dispose();
+  state.session.waveforms.abort();
   state.session.stopObserving?.();
   $("lanes").querySelectorAll(".lane").forEach((n) => n.remove());
   state.session = null;
@@ -647,7 +648,7 @@ function closeSession() {
 async function openSession(job) {
   closeSession();
   const stems = Object.keys(job.outputs);
-  const session = { id: job.id, job, lanes: [], ready: false };
+  const session = { id: job.id, job, lanes: [], ready: false, waveforms: new AbortController() };
   state.session = session;
   $("session-name").textContent = job.name;
   const meta = $("session-meta");
@@ -703,7 +704,7 @@ async function openSession(job) {
     wireLane(lane);
     $("lanes").append(node);
     session.lanes.push(lane);
-    api.get(`/api/jobs/${job.id}/peaks/${stem}`).then((peaks) => {
+    waveform(`/api/jobs/${job.id}/peaks/${stem}`, session.waveforms.signal, (peaks) => {
       lane.peaks = peaks;
       lane.draw();
     });

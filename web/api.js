@@ -1,13 +1,16 @@
 const token = document.querySelector('meta[name="split-token"]')?.content ?? "";
 
-async function request(method, url, body) {
+async function request(method, url, body, signal) {
   const headers = { "x-split-token": token };
   let payload = body;
   if (body && !(body instanceof FormData)) {
     headers["content-type"] = "application/json";
     payload = JSON.stringify(body);
   }
-  const response = await fetch(url, { method, headers, body: payload });
+  const options = { method, headers, body: payload };
+  if (signal) options.signal = signal;
+  const response = await fetch(url, options);
+  if (signal?.aborted) throw signal.reason;
   if (!response.ok) {
     const detail = await response.json().catch(() => ({}));
     throw new Error(detail.detail || `${response.status} ${response.statusText}`);
@@ -20,6 +23,19 @@ export const api = {
   post: (url, body) => request("POST", url, body ?? {}),
   remove: (url) => request("DELETE", url),
 };
+
+// All waveforms in one preview share its lifetime, independently of audio playback.
+export async function waveform(url, signal, draw) {
+  let peaks;
+  try {
+    peaks = await request("GET", url, undefined, signal);
+  } catch (error) {
+    if (!signal.aborted) console.warn("Could not load waveform", error);
+    return;
+  }
+  // Closing a session can race with JSON completion, even when fetch supports abort.
+  if (!signal.aborted) draw(peaks);
+}
 
 // one stream carries a full snapshot whenever jobs, downloads or the device change,
 // and lighter progress events with the running numbers in between
