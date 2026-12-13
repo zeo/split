@@ -15,6 +15,7 @@ import uuid
 import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
+from weakref import WeakValueDictionary
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
@@ -93,6 +94,33 @@ def _zip_stems(partial: Path, job_dir: Path, job: dict) -> None:
             with path.open("rb", buffering=0) as source, archive.open(info, "w") as target:
                 while count := source.readinto(block):
                     target.write(block[:count])
+
+
+_zip_guard = threading.Lock()
+_zip_locks: WeakValueDictionary[Path, threading.Lock] = WeakValueDictionary()
+
+
+def _zip_lock(target: Path) -> threading.Lock:
+    # Keep one builder per song only while callers need it. Never wait or do I/O
+    # under the registry lock; an unrelated job can build its archive in parallel.
+    with _zip_guard:
+        return _zip_locks.setdefault(target, threading.Lock())
+
+
+def _stem_archive(job_dir: Path, job: dict) -> Path:
+    target = job_dir / "stems.zip"
+    if target.is_file():
+        return target
+
+    with _zip_lock(target):
+        if not target.is_file():
+            partial = job_dir / f"stems.{uuid.uuid4().hex}.tmp"
+            try:
+                _zip_stems(partial, job_dir, job)
+                partial.replace(target)
+            finally:
+                partial.unlink(missing_ok=True)
+    return target
 
 
 async def _body(request: Request) -> dict:
@@ -400,16 +428,7 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
         job = record(job_id)
         if job["status"] != "done":
             raise HTTPException(404, "Stems are not ready")
-        job_dir = store().job_dir(job_id)
-        target = job_dir / "stems.zip"
-        if not target.is_file():
-            # each request builds its own archive, so two clicks never write the same file
-            partial = job_dir / f"stems.{uuid.uuid4().hex}.tmp"
-            try:
-                _zip_stems(partial, job_dir, job)
-                partial.replace(target)
-            finally:
-                partial.unlink(missing_ok=True)
+        target = _stem_archive(store().job_dir(job_id), job)
         return FileResponse(target, media_type="application/zip", filename=f"{job['name']} - stems.zip")
 
     @app.post("/api/jobs/{job_id}/export", dependencies=[Depends(guard)])

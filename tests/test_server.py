@@ -1,5 +1,7 @@
 import io
+import threading
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -9,6 +11,7 @@ import soundfile as sf
 from conftest import wait_for
 from fastapi.testclient import TestClient
 
+from split import server
 from split.server import create_app, safe_name
 
 TOKEN = "test-token"
@@ -146,6 +149,47 @@ def test_stem_zip_does_not_publish_a_partial_archive(client, tmp_path):
         client.get(f"/api/jobs/{job['id']}/zip")
     assert not (folder / "stems.zip").exists()
     assert not list(folder.glob("stems.*.tmp"))
+
+
+@pytest.mark.parametrize("fail_first", [False, True])
+def test_concurrent_zip_misses_share_a_build_and_retry_after_failure(tmp_path, monkeypatch, fail_first):
+    target = tmp_path / "stems.zip"
+    job = {"name": "Song", "format": "wav", "outputs": {"vocals": "vocals.wav"}}
+    (tmp_path / "vocals.wav").write_bytes(b"song")
+    # Make all four clicks see a cold cache before any writer can publish.
+    misses = threading.Barrier(4, timeout=10)
+    caller = threading.local()
+    is_file = Path.is_file
+
+    def check(path):
+        present = is_file(path)
+        if path == target and not getattr(caller, "arrived", False):
+            caller.arrived = True
+            misses.wait()
+        return present
+
+    builds = []
+    write = server._zip_stems
+
+    def build(partial, folder, record):
+        builds.append(partial)
+        if fail_first and len(builds) == 1:
+            partial.write_bytes(b"incomplete")
+            raise OSError("interrupted")
+        write(partial, folder, record)
+
+    monkeypatch.setattr(Path, "is_file", check)
+    monkeypatch.setattr(server, "_zip_stems", build)
+    with ThreadPoolExecutor(4) as pool:
+        clicks = [pool.submit(server._stem_archive, tmp_path, job) for _ in range(4)]
+    failures = [str(click.exception()) for click in clicks if click.exception()]
+    assert failures == (["interrupted"] if fail_first else [])
+    assert all(click.result() == target for click in clicks if not click.exception())
+    assert len(builds) == (2 if fail_first else 1)
+    assert target not in server._zip_locks
+    assert not list(tmp_path.glob("stems.*.tmp"))
+    with zipfile.ZipFile(target) as archive:
+        assert archive.read("Song - vocals.wav") == b"song"
 
 
 def test_export_all_writes_every_finished_job_without_overwriting(client, tmp_path):
