@@ -324,3 +324,40 @@ def test_short_or_ambiguous_partial_response_is_not_retried(monkeypatch, headers
         weights._download_with_retries(file, lambda n: None)
     assert calls == ["bytes=5-"]
     assert not part_of(file).exists()
+
+
+@pytest.mark.parametrize("offset", [0, 743])
+def test_large_download_reuses_one_block_for_every_read(monkeypatch, offset):
+    file = pinned()
+    monkeypatch.setattr(weights, "CHUNK", 1024)
+    if offset:
+        part_of(file).write_bytes(PAYLOAD[:offset])
+    blocks = []
+
+    class Measured(Response):
+        def readinto(self, block):
+            blocks.append(block)
+            return super().readinto(block)
+
+    def serve_blocks(request, timeout=None):
+        assert request.get_header("Range") == (f"bytes={offset}-" if offset else None)
+        return Measured(PAYLOAD[offset:], 206 if offset else 200)
+
+    seen = []
+    monkeypatch.setattr(weights.urllib.request, "urlopen", serve_blocks)
+    weights._download(file, seen.append)
+
+    assert len(blocks) > 2
+    assert all(buf is blocks[0] and len(buf) == 1024 for buf in blocks)
+    assert seen == [*range(offset + 1024, file.size, 1024), file.size]
+    assert weights.file_path(file).read_bytes() == PAYLOAD
+    assert weights._trusted(file)
+
+
+def test_large_download_keeps_read_only_response_support(monkeypatch):
+    monkeypatch.setattr(weights, "CHUNK", 1024)
+
+    class ReadOnly:
+        read = io.BytesIO(PAYLOAD).read
+
+    assert b"".join(weights._download_chunks(ReadOnly(), len(PAYLOAD))) == PAYLOAD

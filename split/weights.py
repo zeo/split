@@ -173,7 +173,7 @@ def _download(file: WeightFile, progress: Callable[[int], None]) -> None:
         digest = _sha256(part) if offset else hashlib.sha256()
         with part.open("ab" if offset else "wb") as out:
             written = offset
-            while chunk := response.read(CHUNK):
+            for chunk in _download_chunks(response, file.size - offset):
                 written += len(chunk)
                 if written > file.size:
                     raise OSError(f"{file.name} is larger than expected")
@@ -189,6 +189,18 @@ def _download(file: WeightFile, progress: Callable[[int], None]) -> None:
         raise OSError(f"{file.name} failed its integrity check, try downloading again")
     part.replace(target)
     _remember(file)
+
+
+def _download_chunks(response, remaining: int) -> Iterator[bytes | memoryview]:
+    # Small configs and short tails don't need a full reusable block.
+    if remaining < 2 * CHUNK or not hasattr(response, "readinto"):
+        while chunk := response.read(CHUNK):
+            yield chunk
+        return
+    # The caller writes and hashes each view before the next read overwrites it.
+    block = memoryview(bytearray(CHUNK))
+    while count := response.readinto(block):
+        yield block[:count]
 
 
 def _expected_body(response, offset: int, size: int) -> bool:
