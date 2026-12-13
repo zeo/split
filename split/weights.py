@@ -180,11 +180,24 @@ def _download(file: WeightFile, progress: Callable[[int], None]) -> None:
                 out.write(chunk)
                 digest.update(chunk)
                 progress(written)
+        # HTTPResponse.read(n) can signal early EOF with an empty chunk, not
+        # an exception. Only resume a response that promised the exact remainder.
+        if written < file.size and _expected_body(response, offset, file.size):
+            raise ConnectionError(f"{file.name} stopped after {written} of {file.size} bytes")
     if written != file.size or digest.hexdigest() != file.sha256:
         part.unlink(missing_ok=True)
         raise OSError(f"{file.name} failed its integrity check, try downloading again")
     part.replace(target)
     _remember(file)
+
+
+def _expected_body(response, offset: int, size: int) -> bool:
+    headers = getattr(response, "headers", {})
+    if headers.get("Content-Length") != str(size - offset) or headers.get("Transfer-Encoding"):
+        return False
+    if response.status == 200:
+        return offset == 0
+    return response.status == 206 and headers.get("Content-Range") == f"bytes {offset}-{size - 1}/{size}"
 
 
 def _verified_partial(part: Path, file: WeightFile) -> bool:

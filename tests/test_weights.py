@@ -1,4 +1,5 @@
 import hashlib
+import http.client
 import io
 import json
 
@@ -224,3 +225,102 @@ def test_two_fetchers_recover_a_complete_partial_only_once(monkeypatch):
     assert calls == [part_of(file)]
     assert weights._trusted(file)
     assert weights.file_path(file).read_bytes() == PAYLOAD
+
+
+def interrupted(monkeypatch, ends, *, payload=PAYLOAD):
+    """Feed the standard HTTP response parser an in-memory stream that ends early."""
+    ranges = []
+    pauses = []
+
+    def urlopen(request, timeout=None):
+        wanted = request.get_header("Range")
+        end = ends[len(ranges)]
+        ranges.append(wanted)
+        start = int(wanted[6:-1]) if wanted else 0
+        size = len(payload)
+        headers = ["HTTP/1.1 206 Partial Content" if start else "HTTP/1.1 200 OK"]
+        headers.append(f"Content-Length: {size - start}")
+        if start:
+            headers.append(f"Content-Range: bytes {start}-{size - 1}/{size}")
+
+        class Source:
+            def makefile(self, mode):
+                return io.BytesIO(("\r\n".join(headers) + "\r\n\r\n").encode() + payload[start:end])
+
+        response = http.client.HTTPResponse(Source())
+        response.begin()
+        return response
+
+    monkeypatch.setattr(weights.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(weights.time, "sleep", pauses.append)
+    return ranges, pauses
+
+
+def test_early_eof_retries_only_the_missing_suffix(monkeypatch):
+    file = pinned()
+    ranges, pauses = interrupted(monkeypatch, [1000, 9000, file.size])
+    seen = []
+    weights._download_with_retries(file, seen.append)
+
+    assert ranges == [None, "bytes=1000-", "bytes=9000-"]
+    assert pauses == [2, 4]
+    assert seen == [1000, 9000, file.size]
+    assert weights.file_path(file).read_bytes() == PAYLOAD
+    assert weights._trusted(file)
+
+
+def test_early_eof_stops_at_attempt_limit_without_losing_the_prefix(monkeypatch):
+    file = pinned()
+    ranges, pauses = interrupted(monkeypatch, [1000] * weights.ATTEMPTS)
+    with pytest.raises(ConnectionError):
+        weights._download_with_retries(file, lambda n: None)
+
+    assert ranges == [None, "bytes=1000-", "bytes=1000-", "bytes=1000-"]
+    assert pauses == [2, 4, 8]
+    assert part_of(file).read_bytes() == PAYLOAD[:1000]
+    assert not weights.file_path(file).exists()
+    assert file.name not in weights._ledger()
+
+
+def test_resumed_early_eof_still_requires_the_pinned_digest(monkeypatch):
+    file = pinned()
+    ranges, _ = interrupted(monkeypatch, [1000, file.size], payload=b"X" + PAYLOAD[1:])
+    with pytest.raises(OSError, match="integrity"):
+        weights._download_with_retries(file, lambda n: None)
+
+    assert ranges == [None, "bytes=1000-"]
+    assert not part_of(file).exists()
+    assert not weights.file_path(file).exists()
+    assert file.name not in weights._ledger()
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {},
+        {"Content-Length": "50"},
+        {"Content-Length": str(len(PAYLOAD) - 5)},
+        {"Content-Length": str(len(PAYLOAD) - 5), "Content-Range": "bytes 9-10239/10240"},
+        {
+            "Content-Length": str(len(PAYLOAD) - 5),
+            "Content-Range": "bytes 5-10239/10240",
+            "Transfer-Encoding": "chunked",
+        },
+    ],
+)
+def test_short_or_ambiguous_partial_response_is_not_retried(monkeypatch, headers):
+    file = pinned()
+    part_of(file).write_bytes(PAYLOAD[:5])
+    calls = []
+
+    def short(request, timeout=None):
+        calls.append(request.get_header("Range"))
+        response = Response(PAYLOAD[5:55], 206)
+        response.headers = headers
+        return response
+
+    monkeypatch.setattr(weights.urllib.request, "urlopen", short)
+    with pytest.raises(OSError, match="integrity"):
+        weights._download_with_retries(file, lambda n: None)
+    assert calls == ["bytes=5-"]
+    assert not part_of(file).exists()
