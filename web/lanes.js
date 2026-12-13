@@ -65,10 +65,37 @@ export function formatTime(seconds, precise = false) {
 // ruler marks: the smallest step that keeps labels about 70px apart, with four minor marks between
 const RULER_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
 
+function rulerStep(duration, width) {
+  if (!duration || !width) return 0;
+  return RULER_STEPS.find((s) => (s / duration) * width >= 70) ?? 900;
+}
+
 export function rulerTicks(duration, width) {
-  if (!duration || !width) return [];
-  const step = RULER_STEPS.find((s) => (s / duration) * width >= 70) ?? 900;
+  return ticksAtStep(duration, rulerStep(duration, width));
+}
+
+function ticksAtStep(duration, step) {
+  if (!step) return [];
   const ticks = [];
   for (let i = 0; i * (step / 5) <= duration + 1e-9; i++) ticks.push({ time: i * (step / 5), major: i % 5 === 0 });
   return ticks;
+}
+
+// Every lane observes resizes. Percentage positions stay valid until the duration or tick spacing changes.
+export function rulerRenderer(ticks) {
+  let lastDuration, lastStep;
+  return (duration) => {
+    const step = rulerStep(duration, ticks.clientWidth);
+    if (duration === lastDuration && step === lastStep) return;
+    ticks.querySelectorAll(".tick").forEach((n) => n.remove());
+    for (const { time, major } of ticksAtStep(duration, step)) {
+      const tick = ticks.ownerDocument.createElement("span");
+      tick.className = major ? "tick" : "tick minor";
+      tick.style.left = `${(time / duration) * 100}%`;
+      if (major) tick.textContent = formatTime(time);
+      ticks.append(tick);
+    }
+    lastDuration = duration;
+    lastStep = step;
+  };
 }

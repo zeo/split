@@ -1,5 +1,5 @@
 import { api, native, subscribe, whenNative } from "./api.js";
-import { drawWave, formatTime, playbackFrames, rulerTicks } from "./lanes.js";
+import { drawWave, formatTime, playbackFrames, rulerRenderer } from "./lanes.js";
 import { Mixer } from "./mixer.js";
 
 const $ = (id) => document.getElementById(id);
@@ -735,18 +735,11 @@ async function openSession(job) {
   renderTransport();
 }
 
+const paintRuler = rulerRenderer($("ruler-ticks"));
+
 function renderRuler() {
   requestFrame();
-  const ticks = $("ruler-ticks");
-  const duration = state.session?.job.duration || 0;
-  ticks.querySelectorAll(".tick").forEach((n) => n.remove());
-  for (const { time, major } of rulerTicks(duration, ticks.clientWidth)) {
-    const tick = document.createElement("span");
-    tick.className = major ? "tick" : "tick minor";
-    tick.style.left = `${(time / duration) * 100}%`;
-    if (major) tick.textContent = formatTime(time);
-    ticks.append(tick);
-  }
+  paintRuler(state.session?.job.duration || 0);
   renderLoop();
 }
 

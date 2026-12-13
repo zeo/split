@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { formatTime, rulerTicks } from "../../web/lanes.js";
+import { formatTime, rulerRenderer, rulerTicks } from "../../web/lanes.js";
 
 test("times read as minutes and seconds", () => {
   assert.equal(formatTime(0), "0:00");
@@ -34,4 +34,39 @@ test("a ruler with nothing to measure is empty", () => {
 test("very long files fall back to fifteen minute labels", () => {
   const majors = rulerTicks(4 * 3600, 400).filter((t) => t.major);
   assert.equal(majors[1].time, 900);
+});
+
+test("resized lanes share ruler marks until the scale or duration changes", () => {
+  const loop = {};
+  const children = new Set([loop]);
+  const ticks = {
+    clientWidth: 840,
+    ownerDocument: { createElement: () => ({ style: {}, remove() { children.delete(this); } }) },
+    querySelectorAll: (selector) => {
+      assert.equal(selector, ".tick");
+      return [...children].filter((n) => n !== loop);
+    },
+    append: (tick) => children.add(tick),
+  };
+  const paint = rulerRenderer(ticks);
+  paint(60);
+  const original = ticks.querySelectorAll(".tick");
+  assert.equal(original[5].textContent, "0:05");
+  assert.equal(original[1].className, "tick minor");
+  ticks.clientWidth = 841;
+  paint(60);
+  assert.equal(ticks.querySelectorAll(".tick")[0], original[0]);
+  ticks.clientWidth = 839;
+  paint(60);
+  assert.equal(ticks.querySelectorAll(".tick")[5].textContent, "0:10");
+  paint(61);
+  assert.equal(ticks.querySelectorAll(".tick")[5].style.left, `${(10 / 61) * 100}%`);
+  ticks.clientWidth = 0;
+  paint(61);
+  assert.deepEqual([...children], [loop]);
+  ticks.clientWidth = 839;
+  paint(61);
+  assert.equal(ticks.querySelectorAll(".tick")[5].textContent, "0:10");
+  paint(0);
+  assert.deepEqual([...children], [loop]);
 });
