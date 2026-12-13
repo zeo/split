@@ -62,3 +62,44 @@ export class StagedList {
     this.updateTitle();
   }
 }
+
+// Progress updates mutate jobs in place. Keep only the fields used by taskLine;
+// a catalog refresh can also rename a task or tier.
+export function updateTaskLabel(entry, job, tasks, taskLine) {
+  const { task, tier, lead_back, mode, format } = job;
+  const prev = entry.label;
+  if (!prev || prev.tasks !== tasks || prev.task !== task || prev.tier !== tier ||
+      prev.lead_back !== lead_back || prev.mode !== mode || prev.format !== format) {
+    const text = taskLine(job);
+    if (entry.task.textContent !== text) entry.task.textContent = text;
+    entry.label = { tasks, task, tier, lead_back, mode, format };
+  }
+}
+
+// Keep the queue in snapshot order without detaching rows on a progress-only change.
+export function syncJobRows(list, jobRows, jobs, create, fill) {
+  if (!jobs.length) {
+    jobRows.clear();
+    list.innerHTML = '<li class="jobs-empty">Separated songs show up here and stay for a week.</li>';
+    return;
+  }
+  // Don't rebuild a row array or move focused buttons just to update their text.
+  const children = list.children;
+  let reorder = children.length !== jobs.length;
+  for (let i = 0; i < jobs.length; i++) {
+    const job = jobs[i];
+    let entry = jobRows.get(job.id);
+    if (!entry) {
+      entry = create(job.id);
+      jobRows.set(job.id, entry);
+    }
+    fill(entry, job);
+    if (!reorder && children[i] !== entry.row) reorder = true;
+  }
+  // Every current job is now present. Extra rows must belong to deleted jobs.
+  if (jobRows.size > jobs.length) {
+    const live = new Set(jobs.map((j) => j.id));
+    for (const id of jobRows.keys()) if (!live.has(id)) jobRows.delete(id);
+  }
+  if (reorder) list.replaceChildren(...jobs.map((j) => jobRows.get(j.id).row));
+}

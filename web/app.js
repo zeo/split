@@ -1,7 +1,7 @@
 import { api, native, subscribe, whenNative } from "./api.js";
 import { drawWave, formatTime, playbackFrames, rulerRenderer } from "./lanes.js";
 import { Mixer } from "./mixer.js";
-import { StagedList } from "./staging.js";
+import { StagedList, syncJobRows, updateTaskLabel } from "./staging.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -412,14 +412,14 @@ function jobStatusText(job) {
   return STATUS_TEXT[job.status] ?? job.status;
 }
 
-function jobActions(job) {
+function jobActions({ id, status }) {
   const actions = [];
-  if (job.status === "queued" || job.status === "running") actions.push(["Cancel", () => api.post(`/api/jobs/${job.id}/cancel`)]);
-  if (job.status === "error" || job.status === "cancelled") actions.push(["Retry", async () => { state.selected = (await api.post(`/api/jobs/${job.id}/retry`)).id; }]);
-  if (job.status !== "queued" && job.status !== "running") {
+  if (status === "queued" || status === "running") actions.push(["Cancel", () => api.post(`/api/jobs/${id}/cancel`)]);
+  if (status === "error" || status === "cancelled") actions.push(["Retry", async () => { state.selected = (await api.post(`/api/jobs/${id}/retry`)).id; }]);
+  if (status !== "queued" && status !== "running") {
     actions.push(["Remove", async () => {
-      if (state.selected === job.id) state.selected = null;
-      await api.remove(`/api/jobs/${job.id}`);
+      if (state.selected === id) state.selected = null;
+      await api.remove(`/api/jobs/${id}`);
     }]);
   }
   return actions;
@@ -436,7 +436,7 @@ function taskLine(job) {
 // rows persist by job id so a click that lands mid-update still reaches its button
 const jobRows = new Map();
 
-function jobRow(job) {
+function jobRow(id) {
   const row = document.createElement("li");
   row.className = "job";
   row.tabIndex = 0;
@@ -458,26 +458,38 @@ function jobRow(job) {
   actions.className = "job-actions";
   row.append(dot, name, task, status, actions);
   const pick = () => {
-    state.selected = job.id;
+    state.selected = id;
     renderStage();
   };
   row.addEventListener("click", pick);
   row.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && event.target === row) pick();
   });
-  return { row, name, task, bar, text, actions, status: null };
+  return { row, name, task, bar, text, actions, status: null, label: null, percent: null, message: null };
+}
+
+function setText(node, value) {
+  if (node.textContent !== value) node.textContent = value;
 }
 
 function fillJobRow(entry, job) {
   entry.row.classList.toggle("selected", job.id === state.selected);
-  entry.row.dataset.status = job.status;
-  entry.name.textContent = job.name;
-  entry.task.textContent = taskLine(job);
-  entry.bar.classList.toggle("hidden", job.status !== "running");
-  entry.bar.firstChild.style.width = `${Math.round((job.fraction || 0) * 100)}%`;
-  entry.text.textContent = entry.text.title = jobStatusText(job);
+  setText(entry.name, job.name);
+  updateTaskLabel(entry, job, state.catalog.tasks, taskLine);
+  const percent = Math.round((job.fraction || 0) * 100);
+  if (entry.percent !== percent) {
+    entry.bar.firstChild.style.width = `${percent}%`;
+    entry.percent = percent;
+  }
+  const text = jobStatusText(job);
+  if (entry.message !== text) {
+    entry.text.textContent = entry.text.title = text;
+    entry.message = text;
+  }
   if (entry.status === job.status) return;
   entry.status = job.status;
+  entry.row.dataset.status = job.status;
+  entry.bar.classList.toggle("hidden", job.status !== "running");
   entry.actions.replaceChildren(...jobActions(job).map(([label, run]) => {
     const button = document.createElement("button");
     button.type = "button";
@@ -493,23 +505,10 @@ function fillJobRow(entry, job) {
 function renderJobs() {
   const list = $("jobs");
   const jobs = state.snapshot.jobs;
-  $("dock-count").textContent = jobs.length ? String(jobs.length) : "";
+  setText($("dock-count"), jobs.length ? String(jobs.length) : "");
   $("clear-finished").classList.toggle("hidden", !jobs.some((j) => !["queued", "running"].includes(j.status)));
   $("export-finished").classList.toggle("hidden", !native() || !jobs.some((j) => j.status === "done"));
-  const live = new Set(jobs.map((j) => j.id));
-  for (const id of jobRows.keys()) if (!live.has(id)) jobRows.delete(id);
-  if (!jobs.length) {
-    list.innerHTML = '<li class="jobs-empty">Separated songs show up here and stay for a week.</li>';
-    return;
-  }
-  const rows = jobs.map((job) => {
-    if (!jobRows.has(job.id)) jobRows.set(job.id, jobRow(job));
-    const entry = jobRows.get(job.id);
-    fillJobRow(entry, job);
-    return entry.row;
-  });
-  // moving a row it already holds would still drop hover and focus, so only reorder when needed
-  if (rows.length !== list.children.length || rows.some((row, i) => list.children[i] !== row)) list.replaceChildren(...rows);
+  syncJobRows(list, jobRows, jobs, jobRow, fillJobRow);
 }
 
 /* main stage */
@@ -522,7 +521,7 @@ function renderStage() {
   renderJobs();
   const job = state.selected ? jobById(state.selected) : null;
   updateProgressTimer(job?.status === "running");
-  $("title-session").textContent = job ? job.name : "";
+  setText($("title-session"), job ? job.name : "");
   if (!job) {
     closeSession();
     show(staged.size ? ["staged", "intake"] : ["intake"]);
@@ -541,19 +540,22 @@ function renderStage() {
 }
 
 function renderProgress(job) {
-  $("progress-name").textContent = job.name;
-  $("progress-task").textContent = taskLine(job);
+  setText($("progress-name"), job.name);
+  setText($("progress-task"), jobRows.get(job.id)?.task.textContent ?? taskLine(job));
   const meter = $("meter");
   const fraction = job.status === "running" && job.phase === "download" ? job.phase_fraction : job.fraction;
   const busy = job.status === "running" && (fraction == null || job.phase === "starting");
   meter.classList.toggle("indeterminate", busy);
-  $("meter-fill").style.width = busy ? "" : `${Math.round((fraction || 0) * 100)}%`;
-  meter.setAttribute("aria-valuenow", String(Math.round((fraction || 0) * 100)));
+  const percent = String(Math.round((fraction || 0) * 100));
+  const width = busy ? "" : `${percent}%`;
+  const fill = $("meter-fill");
+  if (fill.style.width !== width) fill.style.width = width;
+  if (meter.getAttribute("aria-valuenow") !== percent) meter.setAttribute("aria-valuenow", percent);
   const detail = job.status === "queued" ? "Waiting for the job ahead of it" : job.status === "running" ? job.detail : STATUS_TEXT[job.status] ?? "";
-  $("progress-detail").textContent = detail;
+  setText($("progress-detail"), detail);
   $("progress-error").classList.toggle("hidden", job.status !== "error");
-  $("progress-error").textContent = job.error ?? "";
-  $("progress-clock").textContent = progressClock(job);
+  setText($("progress-error"), job.error ?? "");
+  setText($("progress-clock"), progressClock(job));
   $("progress-cancel").classList.toggle("hidden", !["queued", "running"].includes(job.status));
   $("progress-retry").classList.toggle("hidden", !["error", "cancelled"].includes(job.status));
   $("progress-copy").classList.toggle("hidden", job.status !== "error");
@@ -592,7 +594,7 @@ function updateProgressTimer(running) {
   if (running && progressTimer === null) {
     progressTimer = setInterval(() => {
       const job = jobById(state.selected);
-      if (job?.status === "running") $("progress-clock").textContent = progressClock(job);
+      if (job?.status === "running") setText($("progress-clock"), progressClock(job));
     }, 1000);
   } else if (!running && progressTimer !== null) {
     clearInterval(progressTimer);
