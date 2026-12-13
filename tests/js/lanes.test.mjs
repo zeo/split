@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { drawWave, formatTime, rulerRenderer, rulerTicks, TimelineDrag } from "../../web/lanes.js";
+import { drawWave, formatTime, observeLanes, rulerRenderer, rulerTicks, TimelineDrag } from "../../web/lanes.js";
 
 test("times read as minutes and seconds", () => {
   assert.equal(formatTime(0), "0:00");
@@ -69,6 +69,60 @@ test("resized lanes share ruler marks until the scale or duration changes", () =
   assert.equal(ticks.querySelectorAll(".tick")[5].textContent, "0:10");
   paint(0);
   assert.deepEqual([...children], [loop]);
+});
+
+function fakeObservers(t) {
+  const previous = globalThis.ResizeObserver;
+  const observers = [];
+  globalThis.ResizeObserver = class {
+    targets = new Set();
+    constructor(callback) {
+      this.callback = callback;
+      observers.push(this);
+    }
+    observe(target) { this.targets.add(target); }
+    disconnect() { this.targets.clear(); }
+  };
+  t.after(() => {
+    if (previous === undefined) delete globalThis.ResizeObserver;
+    else globalThis.ResizeObserver = previous;
+  });
+  return observers;
+}
+
+test("a resize draws only changed lanes, then refreshes their shared ruler once", (t) => {
+  const observers = fakeObservers(t);
+  const calls = [];
+  const lanes = [0, 1, 2].map((id) => ({ dim: {}, draw: () => calls.push(id) }));
+  const stop = observeLanes(lanes, () => calls.push("ruler"));
+  assert.equal(observers.length, 1);
+  const [observer] = observers;
+  assert.deepEqual([...observer.targets], lanes.map((lane) => lane.dim));
+  const entries = lanes.map((lane) => ({ target: lane.dim }));
+  observer.callback([entries[0], entries[2]]);
+  observer.callback([entries[1]]);
+  assert.deepEqual(calls, [0, 2, "ruler", 1, "ruler"]);
+  stop();
+  assert.equal(observer.targets.size, 0);
+  observer.callback(entries); // a delivery from the previous session
+  assert.equal(calls.length, 5);
+});
+
+test("a broken lane still reports its error without blocking other lanes", (t) => {
+  const observers = fakeObservers(t);
+  const jobs = [];
+  const calls = [];
+  const failure = new Error("overlay unavailable");
+  const broken = { dim: {}, draw() { throw failure; } };
+  const working = { dim: {}, draw() { calls.push("lane"); } };
+  const stop = observeLanes([broken, working], () => calls.push("ruler"));
+  const schedule = t.mock.method(globalThis, "queueMicrotask", (job) => jobs.push(job));
+  observers[0].callback([{ target: broken.dim }, { target: working.dim }]);
+  schedule.mock.restore();
+  assert.deepEqual(calls, ["lane", "ruler"]);
+  assert.equal(jobs.length, 1);
+  assert.throws(jobs[0], (error) => error === failure);
+  stop();
 });
 
 function waveCanvas(width = 2, height = 10, dim = "0.5") {

@@ -1,5 +1,5 @@
 import { api, native, subscribe, whenNative } from "./api.js";
-import { drawWave, formatTime, playbackFrames, rulerRenderer, TimelineDrag } from "./lanes.js";
+import { drawWave, formatTime, observeLanes, playbackFrames, rulerRenderer, TimelineDrag } from "./lanes.js";
 import { Mixer } from "./mixer.js";
 import { StagedList, queueProgress, stepsForStems, syncJobRows, updateTaskLabel } from "./staging.js";
 
@@ -635,7 +635,7 @@ function closeSession() {
   if (!state.session) return;
   timelineDrag.cancel();
   mixer.dispose();
-  for (const lane of state.session.lanes) lane.observer.disconnect();
+  state.session.stopObserving?.();
   $("lanes").querySelectorAll(".lane").forEach((n) => n.remove());
   state.session = null;
   $("ab").setAttribute("aria-pressed", "false");
@@ -699,11 +699,6 @@ async function openSession(job) {
       drawWave(lane.dim, lane.peaks, colorOf(stem), 0.32, lane.lit);
       lane.level.style.setProperty("--ladder-h", `${lane.ladder.clientHeight}px`);
     };
-    lane.observer = new ResizeObserver(() => {
-      lane.draw();
-      renderRuler();
-    });
-    lane.observer.observe(lane.dim);
     wireLane(lane);
     $("lanes").append(node);
     session.lanes.push(lane);
@@ -712,6 +707,7 @@ async function openSession(job) {
       lane.draw();
     });
   }
+  session.stopObserving = observeLanes(session.lanes, renderRuler);
   renderRuler();
   renderTransport();
   // channels exist as soon as load starts, so mixer state can be set while the audio decodes

@@ -151,7 +151,32 @@ function ticksAtStep(duration, step) {
   return ticks;
 }
 
-// Every lane observes resizes. Percentage positions stay valid until the duration or tick spacing changes.
+// All lanes share the ruler and loop overlay. Resize them once per delivery, after drawing changed lanes.
+export function observeLanes(lanes, renderRuler) {
+  const targets = new Map(lanes.map((lane) => [lane.dim, lane]));
+  const observer = new ResizeObserver((entries) => {
+    let drawn = false;
+    for (const { target } of entries) {
+      const lane = targets.get(target);
+      if (!lane) continue;
+      try {
+        lane.draw();
+        drawn = true;
+      } catch (error) {
+        // A broken canvas must not hide errors or skip the other lanes.
+        queueMicrotask(() => { throw error; });
+      }
+    }
+    if (drawn && targets.size) renderRuler();
+  });
+  for (const canvas of targets.keys()) observer.observe(canvas);
+  return () => {
+    observer.disconnect();
+    targets.clear();
+  };
+}
+
+// Percentage positions stay valid until the duration or tick spacing changes.
 export function rulerRenderer(ticks) {
   let lastDuration, lastStep;
   return (duration) => {
