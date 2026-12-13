@@ -259,3 +259,29 @@ test("a delayed media restart wakes the playhead again, but a closed session doe
   frames.idle();
   assert.equal(mixer.playing, false);
 });
+
+test("meters use the entire analyser block, including a muted lane's fading tail", async () => {
+  const { analyser, scratch } = mixer.channels.get("vocals");
+  const frame = new Float32Array(1024);
+  let reads = 0;
+  analyser.getFloatTimeDomainData = (target) => {
+    reads++;
+    assert.equal(target, scratch);
+    target.set(frame);
+  };
+  assert.equal(mixer.level("vocals"), 0);
+  assert.equal(reads, 0);
+  await mixer.play();
+  assert.equal(mixer.level("missing"), 0);
+  assert.equal(mixer.level("vocals"), 0);
+  frame[0] = 0.125;
+  frame[1023] = -0.75;
+  mixer.set("vocals", { mute: true });
+  const rms = Math.sqrt((0.125 ** 2 + 0.75 ** 2) / frame.length);
+  assert.equal(mixer.level("vocals"), (20 * Math.log10(rms + 1e-9) + 54) / 54);
+  frame.fill(-1);
+  assert.equal(mixer.level("vocals"), 1);
+  mixer.pause();
+  assert.equal(mixer.level("vocals"), 0);
+  assert.equal(reads, 3);
+});
