@@ -85,6 +85,30 @@ raise SystemExit(main(["models"]))
     subprocess.run([sys.executable, "-c", script], check=True, capture_output=True)
 
 
+def test_scanning_paths_defers_audio_imports_until_mixdown(tmp_path):
+    source = tmp_path / "song.wav"
+    source.touch()
+    script = """
+import sys
+from pathlib import Path
+
+sys.modules["numpy"] = sys.modules["soundfile"] = None
+from split import engine, media
+
+source = Path(sys.argv[1])
+assert media.collect([source.parent]) == [source]
+dest = source.with_name("mix.wav")
+try:
+    media.mixdown([source], dest, [1.0])
+except ModuleNotFoundError as error:
+    assert error.name == "numpy"
+else:
+    raise AssertionError("mixdown needs the sample libraries")
+assert not dest.exists()
+"""
+    subprocess.run([sys.executable, "-c", script, str(source)], check=True)
+
+
 def test_cli_rejects_unknown_stems(tmp_path, capsys):
     song = tmp_path / "a.wav"
     song.write_bytes(b"x")

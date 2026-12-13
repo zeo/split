@@ -14,12 +14,16 @@ from dataclasses import dataclass
 from itertools import batched
 from pathlib import Path
 from tempfile import TemporaryDirectory
-
-import numpy as np
-import soundfile as sf
+from typing import TYPE_CHECKING
 
 from .catalog import FORMATS as FORMATS
 from .paths import ffmpeg_bin
+
+# The desktop parent scans paths and serves finished stems without touching
+# samples. Leave the audio libraries to the worker or the first local mixdown.
+if TYPE_CHECKING:
+    import numpy as np
+    import soundfile as sf
 
 WORK_RATE = 44100
 MEDIA_TYPES = {"wav": "audio/wav", "flac": "audio/flac", "mp3": "audio/mpeg"}
@@ -127,8 +131,18 @@ def _ffmpeg(*args: str | Path) -> subprocess.CompletedProcess:
     )
 
 
+def _audio_modules():
+    # Keep the same import order and fail before creating output if either is unavailable.
+    import numpy as np
+    import soundfile as sf
+
+    return np, sf
+
+
 def decode(source: Path, dest: Path) -> Source:
     """Decode any container to 44.1 kHz stereo float wav, the format every model expects."""
+    _, sf = _audio_modules()
+
     result = _ffmpeg(
         "-i", source, "-map", "0:a:0", "-vn", "-ac", "2", "-ar", WORK_RATE, "-c:a", "pcm_f32le", dest
     )
@@ -164,6 +178,8 @@ def encode(wav: Path, dest: Path, fmt: str, source: Source, gain: float = 1.0) -
 
 
 def _mix_blocks(tracks: list[tuple[sf.SoundFile, float]], output: sf.SoundFile, measure: bool) -> float:
+    np, _ = _audio_modules()
+
     # Reuse a scratch block per channel count. Mono broadcasts over stereo as in a full-array sum.
     capacity = min(MIX_FRAMES, max(track.frames for track, _ in tracks)) or 1
     # Read a full-width first lane straight into the accumulator. A narrower first lane
@@ -205,6 +221,8 @@ def mix(sources: list[Path], dest: Path, gains: list[float] | None = None) -> So
 
 def mixdown(sources: list[Path], dest: Path, gains: list[float]) -> tuple[Source, float]:
     """Mix the heard lanes and measure their trim without reading back the whole mix."""
+    np, _ = _audio_modules()
+
     source, loudest = _mix(sources, dest, gains, measure=True)
     # NaN invalidates a whole group in peak(); leave that uncommon case to the existing scanner.
     return source, shared_gain([dest]) if np.isnan(loudest) else _gain(loudest)
@@ -213,6 +231,8 @@ def mixdown(sources: list[Path], dest: Path, gains: list[float]) -> tuple[Source
 def _mix(
     sources: list[Path], dest: Path, gains: list[float] | None, *, measure: bool
 ) -> tuple[Source, float]:
+    _, sf = _audio_modules()
+
     # Stage beside the destination: a late read/write failure must never publish a partial mix.
     with TemporaryDirectory(dir=dest.parent) as folder:
         partial = Path(folder) / dest.name
@@ -231,6 +251,8 @@ def _mix(
 
 
 def peak(wav: Path) -> float:
+    np, sf = _audio_modules()
+
     with sf.SoundFile(wav) as track:
         # Each block is disposable: read into the same scratch space and take its magnitude in place.
         buffer = np.empty((min(track.frames, GAIN_FRAMES), track.channels), dtype="float32")
@@ -254,6 +276,8 @@ def _gain(loudest: float) -> float:
 
 
 def _waveform_levels(track: sf.SoundFile, buckets: int) -> np.ndarray:
+    np, _ = _audio_modules()
+
     per_bucket = max(1, -(-track.frames // buckets))
     size = -(-track.frames // per_bucket)
     levels = np.empty((2, size), dtype="float64")
@@ -296,6 +320,8 @@ def _waveform_levels(track: sf.SoundFile, buckets: int) -> np.ndarray:
 
 def peaks(wav: Path, buckets: int = PEAK_BUCKETS) -> dict:
     """Per-bucket peak and RMS of the channel average, for drawing waveforms."""
+    _, sf = _audio_modules()
+
     with sf.SoundFile(wav) as track:
         levels = _waveform_levels(track, buckets)
         duration = track.frames / track.samplerate
