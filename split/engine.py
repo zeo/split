@@ -228,12 +228,14 @@ def work_bytes(recipe: list[Step], wanted: list[str], duration: float, rate: int
     return int(duration * (floats + encoded)) + SPARE
 
 
-def keep_residue(step: Step, merged: dict[str, Path], out: Path) -> dict[str, Path]:
+def keep_residue(
+    step: Step, merged: dict[str, Path], out: Path, needed: set[str] | None = None
+) -> dict[str, Path]:
     import soundfile as sf
 
     target, residue = list(step.outputs)[:2]
     out.mkdir(parents=True, exist_ok=True)
-    kept = {target: out / f"{target}.wav", residue: out / f"{residue}.wav"}
+    kept = {key: out / f"{key}.wav" for key in (target, residue) if needed is None or key in needed}
     with TemporaryDirectory(dir=out) as folder:
         staged = {key: Path(folder) / path.name for key, path in kept.items()}
         with ExitStack() as stack:
@@ -241,11 +243,15 @@ def keep_residue(step: Step, merged: dict[str, Path], out: Path) -> dict[str, Pa
             residual = stack.enter_context(sf.SoundFile(merged[residue]))
 
             def writer(stem: str, channels: int):
+                # Always read and combine both inputs for the same shape checks and shorter tail.
+                # Only stems needed for export or a later step need another full-size float WAV.
+                if stem not in kept:
+                    return lambda block: None
                 stream = sf.SoundFile(staged[stem], "w", source.samplerate, channels, subtype="FLOAT")
-                return stack.enter_context(stream)
+                return stack.enter_context(stream).write
 
-            signal = writer(target, max(source.channels, residual.channels))
-            remainder = writer(residue, residual.channels)
+            write_signal = writer(target, max(source.channels, residual.channels))
+            write_remainder = writer(residue, residual.channels)
             while True:
                 clean = source.read(AVERAGE_FRAMES, dtype="float32", always_2d=True)
                 noise = residual.read(AVERAGE_FRAMES, dtype="float32", always_2d=True)
@@ -253,8 +259,8 @@ def keep_residue(step: Step, merged: dict[str, Path], out: Path) -> dict[str, Pa
                 frames = min(len(clean), len(noise))
                 noise = noise[:frames]
                 returned = step.keep * noise
-                signal.write(clean[:frames] + returned)
-                remainder.write(returned if step.keep == 0.5 else (1 - step.keep) * noise)
+                write_signal(clean[:frames] + returned)
+                write_remainder(returned if step.keep == 0.5 else (1 - step.keep) * noise)
                 if frames < AVERAGE_FRAMES:
                     break
         for key, path in kept.items():
@@ -470,14 +476,17 @@ class Runner:
                     )
                 )
                 done += 1
-            if len(results) > 1 and not step.keep:
+            if len(results) > 1 or step.keep:
                 # A later model can use a stem that isn't itself exported (e.g. vocals for lead/back).
                 needed = {stem for stem, final in step.outputs.items() if final in wanted}
                 needed.update(later.input for later in recipe[step_index + 1 :])
-                results = [{key: path for key, path in result.items() if key in needed} for result in results]
+                if not step.keep:
+                    results = [
+                        {key: path for key, path in result.items() if key in needed} for result in results
+                    ]
             merged = self._combine(step, results, work / f"step{step_index}" / "combined")
             if step.keep:
-                merged = keep_residue(step, merged, work / f"step{step_index}" / "kept")
+                merged = keep_residue(step, merged, work / f"step{step_index}" / "kept", needed)
             available.update(merged)
             for stem, final in step.outputs.items():
                 if final in wanted:

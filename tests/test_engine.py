@@ -190,7 +190,8 @@ def write_members(tmp_path, waves):
 
 
 @pytest.mark.parametrize(("frames", "keep"), [((27, 21), 0.5), ((16, 25), 0.2)])
-def test_residue_stops_at_shorter_stem_and_broadcasts_mono(tmp_path, monkeypatch, frames, keep):
+@pytest.mark.parametrize("needed", [None, {"clean"}, {"noise"}])
+def test_residue_stops_at_shorter_stem_and_broadcasts_mono(tmp_path, monkeypatch, frames, keep, needed):
     rng = np.random.default_rng(42)
     clean = rng.standard_normal((frames[0], 1)).astype("float32")
     noise = rng.standard_normal((frames[1], 2)).astype("float32")
@@ -208,16 +209,20 @@ def test_residue_stops_at_shorter_stem_and_broadcasts_mono(tmp_path, monkeypatch
 
     with monkeypatch.context() as patch:
         patch.setattr(sf.SoundFile, "read", track)
-        result = engine.keep_residue(step, stems, tmp_path / "kept")
+        result = engine.keep_residue(step, stems, tmp_path / "kept", needed)
     assert widths and all(0 < width <= 8 for width in widths)
     n = min(frames)
     for name, expected in (("clean", clean[:n] + keep * noise[:n]), ("noise", (1 - keep) * noise[:n])):
+        if needed is not None and name not in needed:
+            assert not (tmp_path / "kept" / f"{name}.wav").exists()
+            continue
         actual, rate = sf.read(result[name], dtype="float32", always_2d=True)
         assert rate == 44100 and actual.shape == expected.shape
         assert actual.tobytes() == expected.tobytes()
 
 
-def test_residue_write_failure_does_not_publish_partial_stems(tmp_path, monkeypatch):
+@pytest.mark.parametrize("needed", [None, {"clean"}, {"noise"}])
+def test_residue_write_failure_does_not_publish_partial_stems(tmp_path, monkeypatch, needed):
     stems = {"clean": tmp_path / "clean.wav", "noise": tmp_path / "noise.wav"}
     for path in stems.values():
         sf.write(path, np.zeros(13), 44100, subtype="FLOAT")
@@ -233,8 +238,47 @@ def test_residue_write_failure_does_not_publish_partial_stems(tmp_path, monkeypa
     monkeypatch.setattr(sf.SoundFile, "write", fail_on_tail)
     out = tmp_path / "kept"
     with pytest.raises(OSError, match="second block"):
-        engine.keep_residue(step, stems, out)
+        engine.keep_residue(step, stems, out, needed)
     assert not list(out.iterdir())
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    ("wanted", "isolate", "expected"),
+    [(["clean"], False, {"clean"}), (["noise"], True, {"noise"}), (["instrumental"], True, set())],
+)
+def test_mild_only_writes_adjusted_stems_that_will_be_used(monkeypatch, tmp_path, wanted, isolate, expected):
+    runner = fake_runner(monkeypatch)
+    source = song(tmp_path / "in.wav", seconds=0.1)
+    adjust = engine.keep_residue
+    written = []
+
+    def watch(step, merged, out, needed):
+        assert {"clean", "noise"} <= merged.keys()
+        result = adjust(step, merged, out, needed)
+        written.append({path.stem for path in out.glob("*.wav")})
+        return result
+
+    monkeypatch.setattr(engine, "keep_residue", watch)
+    _, result, _ = separate(runner, tmp_path, source, "denoise", "mild", wanted, isolate=isolate)
+    assert written == [expected]
+    assert list(result["outputs"]) == wanted
+
+
+@needs_ffmpeg
+def test_mild_keeps_adjusted_input_for_later_step(monkeypatch, tmp_path):
+    runner = fake_runner(monkeypatch)
+    source = song(tmp_path / "in.wav", rate=44100, seconds=0.1)
+    steps = (
+        Step(("denoise",), {"clean": "clean", "noise": "noise"}, keep=0.5),
+        Step(("denoise",), {"clean": "next"}, input="noise"),
+    )
+    monkeypatch.setattr(engine, "plan", lambda *args: steps)
+    folder, result, _ = separate(runner, tmp_path, source, "denoise", "mild", ["next"])
+    original, _ = sf.read(folder / result["original"])
+    following, _ = sf.read(folder / result["outputs"]["next"])
+    # The fake model halves its input. Mild returns half the residual, then the next model halves it.
+    np.testing.assert_allclose(following, original / 8, atol=2e-7)
 
 
 def test_balanced_ensemble_is_the_sample_average(tmp_path):
