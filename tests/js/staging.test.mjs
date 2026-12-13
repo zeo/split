@@ -106,6 +106,32 @@ test("queue updates leave rows attached, evict deleted IDs and preserve survivin
   assert.notEqual(list.children[0], second);
 });
 
+test("adding jobs at one end preserves attached controls; mixed insertions or reorders rebuild", () => {
+  const rows = new Map(), changes = [];
+  const list = {
+    children: [{ placeholder: true }],
+    replaceChildren(...items) { this.children = items; changes.push("replace"); },
+    append(...items) { this.children.push(...items); changes.push(items.map((item) => item.id)); },
+    prepend(...items) { this.children.unshift(...items); changes.push(items.map((item) => item.id)); },
+  };
+  const create = (id) => ({ row: { id } });
+  const render = (...ids) => {
+    syncJobRows(list, rows, ids.map((id) => ({ id })), create, () => {});
+    assert.deepEqual(list.children.map((row) => row.id), ids);
+  };
+  render("a", "b");
+  const [a, b] = list.children;
+  render("c", "a", "b");
+  render("e", "d", "c", "a", "b");
+  assert.equal(list.children[3], a);
+  assert.equal(list.children[4], b);
+  render("e", "d", "c", "a", "b");
+  render("f", "e", "d", "c", "b", "a");
+  render("f", "e", "d", "c", "b", "a", "g");
+  render("i", "f", "e", "d", "c", "b", "a", "g", "h");
+  assert.deepEqual(changes, ["replace", ["c"], ["e", "d"], "replace", ["g"], "replace"]);
+});
+
 test("task labels follow catalog and in-place changes but skip unchanged progress updates", () => {
   let calls = 0, writes = 0, text = "";
   const entry = { task: {

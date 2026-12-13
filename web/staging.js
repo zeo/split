@@ -148,7 +148,29 @@ export function syncJobRows(list, jobRows, jobs, create, fill) {
     const live = new Set(jobs.map((j) => j.id));
     for (const id of jobRows.keys()) if (!live.has(id)) jobRows.delete(id);
   }
-  if (reorder) list.replaceChildren(...jobs.map((j) => jobRows.get(j.id).row));
+  if (reorder) {
+    if (jobs.length > children.length && extendJobRows(list, jobRows, jobs)) return;
+    list.replaceChildren(...jobs.map((j) => jobRows.get(j.id).row));
+  }
+}
+
+// Newest jobs normally arrive at the front. Tied timestamps can put them
+// at the end. Leave focused controls attached only if all old rows match.
+function extendJobRows(list, jobRows, jobs) {
+  const children = list.children;
+  const count = children.length;
+  if (!count) return false;
+  const added = jobs.length - count;
+  const offset = children[0] === jobRows.get(jobs[0].id).row ? 0 : added;
+  for (let i = count - 1; i >= 0; i--) {
+    if (children[i] !== jobRows.get(jobs[offset + i].id).row) return false;
+  }
+  const start = offset ? 0 : count;
+  const rows = [];
+  for (let i = start; i < start + added; i++) rows.push(jobRows.get(jobs[i].id).row);
+  if (offset) list.prepend(...rows);
+  else list.append(...rows);
+  return true;
 }
 
 export function downloading(entry) {
