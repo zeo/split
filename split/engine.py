@@ -305,9 +305,23 @@ def _average_stem(sources: list[Path], dest: Path, ensembler) -> None:
         partial.replace(dest)
 
 
+def _deep_block(tracks, left: int, right: int, ensembler):
+    import numpy as np
+
+    waves = []
+    for track in tracks:
+        if left:
+            track.seek(min(left, track.frames))
+        waves.append(np.ascontiguousarray(track.read(right - left, dtype="float32", always_2d=True).T))
+    # Deep selects each channel independently; only hold one channel's spectra at a time.
+    channels = [ensembler.ensemble([wave[i : i + 1] for wave in waves]).T for i in range(2)]
+    del waves
+    # Interleave once so soundfile can write a contiguous slice directly.
+    return np.concatenate(channels, axis=1)
+
+
 def _deep_stereo(sources: list[Path], dest: Path, ensembler) -> bool:
     """Bound the spectrograms for long, stereo Deep blends. Otherwise use the whole-track path."""
-    import numpy as np
     import soundfile as sf
 
     with ExitStack() as staging:
@@ -332,20 +346,12 @@ def _deep_stereo(sources: list[Path], dest: Path, ensembler) -> bool:
             for start in range(0, length, DEEP_FRAMES):
                 left = max(0, start - DEEP_HOP)
                 right = min(length, start + DEEP_FRAMES + DEEP_HOP)
-                waves = []
-                for track in tracks:
-                    if left:
-                        track.seek(min(left, track.frames))
-                    data = track.read(right - left, dtype="float32", always_2d=True)
-                    waves.append(np.ascontiguousarray(data.T))
-                # Deep selects each channel independently; only hold one channel's spectra at a time.
-                channels = [ensembler.ensemble([wave[i : i + 1] for wave in waves]) for i in range(2)]
-                combined = np.concatenate(channels, axis=0)[:, start - left :]
+                # Preserve the inverse transform's own handling of the partial final hop.
+                offset = start - left
+                stop = None if right == length else offset + DEEP_FRAMES
+                output.write(_deep_block(tracks, left, right, ensembler)[offset:stop])
                 if right == length:
-                    # Preserve the inverse transform's own handling of the partial final hop.
-                    output.write(combined.T)
                     break
-                output.write(combined[:, :DEEP_FRAMES].T)
         partial.replace(dest)
     return True
 

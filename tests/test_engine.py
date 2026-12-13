@@ -456,6 +456,40 @@ def test_deep_stereo_matches_whole_track_at_seams(
     assert actual.tobytes() == expected.T.tobytes()
 
 
+@pytest.mark.parametrize(("frames", "sizes"), [(34, [16, 18]), (39, [16, 16, 7])])
+def test_deep_writes_contiguous_blocks_without_retaining_channels(tmp_path, monkeypatch, frames, sizes):
+    import weakref
+
+    monkeypatch.setattr(engine, "DEEP_HOP", 2)
+    monkeypatch.setattr(engine, "DEEP_FRAMES", 16)
+    monkeypatch.setattr(engine, "DEEP_MIN_FRAMES", 32)
+    samples = np.random.default_rng(42).standard_normal((frames, 2), dtype=np.float32)
+    members = write_members(tmp_path, [samples, samples[:11]])
+    channels = []
+    writes = []
+
+    class Copy:
+        def ensemble(self, waves):
+            channel = waves[0].copy()
+            channels.append(weakref.ref(channel))
+            return channel
+
+    write = sf.SoundFile.write
+
+    def observe(track, block):
+        assert block.flags.c_contiguous
+        assert all(ref() is None for ref in channels)
+        writes.append(len(block))
+        write(track, block)
+
+    monkeypatch.setattr(sf.SoundFile, "write", observe)
+    dest = tmp_path / "out.wav"
+    assert engine._deep_stereo([member["vocals"] for member in members], dest, Copy())
+    actual, rate = sf.read(dest, dtype="float32")
+    assert len(channels) == 2 * len(sizes) and writes == sizes
+    assert rate == 44100 and actual.tobytes() == samples.tobytes()
+
+
 def test_deep_blend_discards_partial_output_on_failure(tmp_path, monkeypatch):
     size = 8 * engine.DEEP_HOP
     monkeypatch.setattr(engine, "DEEP_FRAMES", size)
