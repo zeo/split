@@ -56,6 +56,19 @@ def test_download_writes_the_file_and_stamps_the_ledger(monkeypatch):
     assert weights._trusted(file)
 
 
+def test_small_files_recheck_bytes_when_writes_share_a_timestamp(monkeypatch):
+    payload = b"key: a"
+    file = pinned(payload)
+    # Model a filesystem reporting one write time for these consecutive saves.
+    monkeypatch.setattr(weights, "_stamp", lambda path: [path.stat().st_size, 0])
+    serve(monkeypatch, payload)
+    weights._download(file, lambda n: None)
+    assert weights._trusted(file)
+    weights.file_path(file).write_bytes(b"key: b")
+    assert weights._trusted(file, deep=False)  # display-only size check
+    assert not weights._trusted(file)
+
+
 def test_download_resumes_from_the_partial_file(monkeypatch):
     file = pinned()
     part_of(file).write_bytes(PAYLOAD[:1000])

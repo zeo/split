@@ -21,6 +21,7 @@ from .catalog import MODELS, Model, WeightFile, file_names
 
 USER_AGENT = "split-stem-separator"
 CHUNK = 1 << 20
+DIRECT_CHECK_LIMIT = 8 << 10  # every pinned config fits in one small read
 ATTEMPTS = 4
 # room for the ledger, configs and a little slack beyond the weights themselves
 SPARE = 64 << 20
@@ -276,7 +277,15 @@ def _trusted(file: WeightFile, deep: bool = True) -> bool:
     path = file_path(file)
     if not path.is_file() or path.stat().st_size != file.size:
         return False
-    if not deep or _ledger().get(file.name) == [*_stamp(path), file.sha256]:
+    if not deep:
+        return True
+    if file.size <= DIRECT_CHECK_LIMIT:
+        # Same-size edits can share a write timestamp. For small files checking
+        # the actual bytes is cheap, so don't accept a cached stamp.
+        with path.open("rb") as source:
+            data = source.read(file.size + 1)
+        return len(data) == file.size and hashlib.sha256(data).hexdigest() == file.sha256
+    if _ledger().get(file.name) == [*_stamp(path), file.sha256]:
         return True
     # files from older builds were never hashed; check them once
     if _sha256(path).hexdigest() != file.sha256:
