@@ -133,7 +133,7 @@ def test_complete_partial_is_verified_and_published_without_another_request(monk
     assert weights._trusted(file)
 
 
-@pytest.mark.parametrize("bad", [bytes(len(PAYLOAD)), PAYLOAD + b"extra"])
+@pytest.mark.parametrize("bad", [bytes(len(PAYLOAD)), PAYLOAD + b"extra"], ids=["wrong-hash", "oversized"])
 def test_complete_but_invalid_partial_restarts_from_zero(monkeypatch, bad):
     file = pinned()
     part_of(file).write_bytes(bad)
