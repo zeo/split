@@ -13,7 +13,8 @@ export function wrap(elapsed, loop) {
 }
 
 export class Mixer {
-  constructor({ onEnded, onPositionChange } = {}) {
+  constructor({ onEnded, onPositionChange, onPlayError } = {}) {
+    this.onPlayError = onPlayError;
     this.onPositionChange = onPositionChange;
     this.onEnded = onEnded;
     this.context = null;
@@ -22,6 +23,7 @@ export class Mixer {
     this.offset = 0;
     this.startedAt = 0;
     this.playing = false;
+    this.starting = null;
     this.mode = "buffer";
     this.generation = 0;
     this.region = null;
@@ -117,6 +119,7 @@ export class Mixer {
       // decoded audio and prevent late siblings from filling it back in.
       if (generation === this.generation && this.mode === "buffer") {
         this.generation++;
+        this.starting = null;
         for (const channel of this.channels.values()) channel.buffer = null;
       }
       throw error;
@@ -135,44 +138,68 @@ export class Mixer {
     return Math.min(this.duration, wrap(this.context.currentTime - this.startedAt, this.loop));
   }
 
-  async play() {
-    if (this.playing || !this.channels.size) return;
-    const context = this.ensureContext();
-    const generation = this.generation;
-    await context.resume();
-    if (generation !== this.generation || this.playing) return;
+  normalizeStart() {
     if (this.offset >= this.duration - 0.01) this.offset = 0;
     const loop = this.loop;
     if (loop && (this.offset < loop.start || this.offset >= loop.end)) this.offset = loop.start;
-    if (this.mode === "media") {
-      for (const channel of this.channels.values()) channel.element.currentTime = this.offset;
-      await Promise.all([...this.channels.values()].map((c) => c.element.play()));
-      if (generation !== this.generation) return;
-    } else {
-      const when = context.currentTime + 0.04;
-      for (const channel of this.channels.values()) {
-        const source = context.createBufferSource();
-        source.buffer = channel.buffer;
-        if (loop) Object.assign(source, { loop: true, loopStart: loop.start, loopEnd: loop.end });
-        source.connect(channel.gain);
-        source.start(when, this.offset);
-        channel.source = source;
+    return loop;
+  }
+
+  async play() {
+    if (this.playing || this.starting || !this.channels.size) return false;
+    const context = this.ensureContext();
+    const attempt = {};
+    this.starting = attempt;
+    try {
+      await context.resume();
+      if (this.starting !== attempt) return false;
+      const loop = this.normalizeStart();
+      if (this.mode === "media") {
+        const offset = this.offset;
+        for (const channel of this.channels.values()) channel.element.currentTime = offset;
+        await Promise.all([...this.channels.values()].map(async (c) => c.element.play()));
+        if (this.starting !== attempt) return false;
+        // A seek or loop edit can arrive while a slow track is still starting.
+        if (this.offset !== offset || this.loop !== loop) {
+          this.normalizeStart();
+          for (const channel of this.channels.values()) channel.element.currentTime = this.offset;
+        }
+      } else {
+        const when = context.currentTime + 0.04;
+        for (const channel of this.channels.values()) {
+          const source = context.createBufferSource();
+          source.buffer = channel.buffer;
+          if (loop) Object.assign(source, { loop: true, loopStart: loop.start, loopEnd: loop.end });
+          source.connect(channel.gain);
+          source.start(when, this.offset);
+          channel.source = source;
+        }
+        this.startedAt = when - this.offset;
       }
-      this.startedAt = when - this.offset;
+    } catch (error) {
+      // Some lanes may already be audible. Only stop this attempt, never a later retry.
+      if (this.starting !== attempt) return false;
+      this.halt();
+      if (!this.onPlayError) throw error;
+      this.onPlayError(error);
+      return false;
     }
+    this.starting = null;
     this.playing = true;
     // A media seek can take several frames to finish restarting playback.
     this.onPositionChange?.();
+    return true;
   }
 
   pause() {
-    if (!this.playing) return;
+    if (!this.playing && !this.starting) return;
     this.offset = this.position();
     this.halt();
     this.onPositionChange?.();
   }
 
   halt() {
+    this.starting = null;
     for (const channel of this.channels.values()) {
       if (channel.source) {
         channel.source.onended = null;
@@ -186,7 +213,7 @@ export class Mixer {
   }
 
   toggle() {
-    return this.playing ? (this.pause(), false) : this.play().then(() => true);
+    return this.playing || this.starting ? (this.pause(), false) : this.play();
   }
 
   seek(seconds) {

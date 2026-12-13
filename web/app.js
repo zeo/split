@@ -37,7 +37,14 @@ const state = {
   finishedJobs: null,
   session: null,
 };
-const mixer = new Mixer({ onEnded: renderTransport, onPositionChange: () => requestFrame() });
+const mixer = new Mixer({
+  onEnded: renderTransport,
+  onPositionChange: () => requestFrame(),
+  onPlayError: (error) => {
+    renderTransport();
+    failed(error);
+  },
+});
 const requestFrame = playbackFrames(mixer, drawFrame);
 
 function persist() {
@@ -891,9 +898,10 @@ function renderTransport() {
 }
 
 async function togglePlay() {
-  if (!state.session?.ready) return;
+  const session = state.session;
+  if (!session?.ready) return;
   await mixer.toggle();
-  renderTransport();
+  if (state.session === session) renderTransport();
 }
 
 $("play").addEventListener("click", togglePlay);

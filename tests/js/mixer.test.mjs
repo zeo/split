@@ -440,3 +440,105 @@ test("long previews still stream through media elements without fetching buffers
   mixer.dispose();
   assert.ok(elements.every((node) => !node.running && node.src === ""));
 });
+
+function streamTracks(player) {
+  player.mode = "media";
+  return [...player.channels.values()].map((channel) => {
+    const element = {
+      running: false,
+      play() { this.running = true; },
+      pause() { this.running = false; },
+    };
+    channel.element = element;
+    return element;
+  });
+}
+
+test("a failed stream start pauses all lanes before a gesture retries, even with a late sibling", async () => {
+  const elements = streamTracks(mixer);
+  const late = Promise.withResolvers();
+  const failure = new Error("could not play");
+  elements[1].play = () => Promise.reject(failure);
+  elements[2].play = () => late.promise;
+  mixer.seek(4);
+  await assert.rejects(mixer.play(), (error) => error === failure);
+  assert.equal(mixer.playing, false);
+  assert.ok(elements.every((el) => !el.running));
+  assert.equal(mixer.position(), 4);
+  for (const el of elements) el.play = function () { this.running = true; };
+  assert.equal(await mixer.toggle(), true);
+  late.reject(new Error("late rejection"));
+  await settle();
+  assert.ok(elements.every((el) => el.running && el.currentTime === 4));
+});
+
+test("pausing a pending stream start keeps its rejection out of a new attempt", async () => {
+  const elements = streamTracks(mixer);
+  const delayed = Promise.withResolvers();
+  const errors = [];
+  mixer.onPlayError = (error) => errors.push(error);
+  const play = elements[0].play;
+  elements[0].play = () => delayed.promise;
+  const first = mixer.toggle();
+  await settle();
+  mixer.pause();
+  assert.ok(elements.every((el) => !el.running));
+  elements[0].play = play;
+  mixer.seek(8);
+  assert.equal(await mixer.toggle(), true);
+  delayed.reject(new Error("old attempt"));
+  assert.equal(await first, false);
+  assert.ok(elements.every((el) => el.running && el.currentTime === 8));
+  assert.deepEqual(errors, []);
+});
+
+test("a pending stream restart picks up later seeks and reports the next failure once", async () => {
+  const elements = streamTracks(mixer);
+  const delayed = Promise.withResolvers();
+  const errors = [];
+  mixer.onPlayError = (error) => errors.push(error);
+  await mixer.play();
+  elements[0].play = () => delayed.promise;
+  mixer.seek(5);
+  await settle();
+  mixer.seek(12);
+  delayed.resolve();
+  await settle();
+  assert.ok(elements.every((el) => el.currentTime === 12));
+  const failure = new Error("playback stopped");
+  elements[0].play = () => { throw failure; };
+  mixer.seek(15);
+  await settle();
+  assert.deepEqual(errors, [failure]);
+  assert.ok(elements.every((el) => !el.running));
+  assert.equal(mixer.position(), 15);
+});
+
+test("an old start cannot report success or disturb the same tracks after reopening", async () => {
+  const elements = streamTracks(mixer);
+  const delayed = Promise.withResolvers();
+  elements[0].play = () => delayed.promise;
+  const first = mixer.toggle();
+  await settle();
+  const stems = [...mixer.channels.keys()].map((stem) => ({ stem, url: stem }));
+  assert.equal(await mixer.load(stems, 30), true);
+  assert.ok(elements.every((el) => !el.running && el.src === ""));
+  mixer.seek(9);
+  assert.equal(await mixer.toggle(), true);
+  delayed.resolve();
+  assert.equal(await first, false);
+  assert.equal(mixer.playing, true);
+  assert.deepEqual(started.map((source) => source.started.offset), [9, 9, 9]);
+});
+
+test("a failed buffered load invalidates a play still waiting for the audio context", async (t) => {
+  const resume = Promise.withResolvers();
+  t.mock.method(mixer.context, "resume", () => resume.promise);
+  const load = mixer.load([{ stem: "vocals", url: "missing" }], 30);
+  const play = mixer.toggle();
+  await assert.rejects(load, /vocals track answered 404/);
+  resume.resolve();
+  assert.equal(await play, false);
+  assert.equal(mixer.playing, false);
+  assert.equal(started.length, 0);
+});
