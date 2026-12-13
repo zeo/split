@@ -215,9 +215,10 @@ function renderFormats() {
     state.format = id;
     persist();
     renderFormats();
+    // Only the spec changes with the format. A full rail refresh draws the route itself.
+    renderSpec(currentTask(), currentTier());
   });
   $("format-note").textContent = FORMAT_NOTES[state.format];
-  if (state.catalog) renderRoute();
 }
 
 function renderFirstRun() {
