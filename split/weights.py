@@ -40,13 +40,26 @@ def missing_files(model: Model, deep: bool = True) -> list[WeightFile]:
 
 
 def status() -> dict[str, dict]:
-    # shallow: size match is enough here, the worker hashes before it loads anything
+    # Resolve the shared folder once per refresh, not once per weight and partial.
+    # This display-only size check never replaces the worker's deep verification.
+    folder = paths.models_dir()
+
+    def disk_size(name: str) -> int | None:
+        path = folder / name
+        return path.stat().st_size if path.is_file() else None
+
     report = {}
     for model in MODELS.values():
-        todo = missing_files(model, deep=False)
+        size = model.size
+        todo = [f for f in model.files if disk_size(f.name) != f.size]
         missing = sum(f.size for f in todo)
-        stored = model.size - missing + sum(_partial_size(f) for f in todo)
-        report[model.id] = {"present": missing == 0, "size": model.size, "missing": missing, "stored": stored}
+        partial = sum(min(disk_size(f.name + ".part") or 0, f.size) for f in todo)
+        report[model.id] = {
+            "present": missing == 0,
+            "size": size,
+            "missing": missing,
+            "stored": size - missing + partial,
+        }
     return report
 
 

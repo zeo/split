@@ -119,6 +119,30 @@ def test_free_space_counts_what_is_already_downloaded(monkeypatch):
     assert weights.missing_files(model) == []
 
 
+def test_status_resolves_one_live_model_folder_per_refresh(tmp_path, monkeypatch):
+    file = pinned()
+    model = catalog.Model("tiny", "Tiny", "me", "roformer", (file,), {"vocals": "vocals"}, "MIT", "https://x")
+    monkeypatch.setattr(weights, "MODELS", {"tiny": model})
+    folder = tmp_path
+    calls = []
+
+    def models_dir():
+        calls.append(folder)
+        return folder
+
+    monkeypatch.setattr(weights.paths, "models_dir", models_dir)
+    part = folder / f"{file.name}.part"
+    part.write_bytes(PAYLOAD + b"extra")
+    report = weights.status()["tiny"]
+    assert report == {"present": False, "size": file.size, "missing": file.size, "stored": file.size}
+    (folder / file.name).write_bytes(PAYLOAD)
+    assert weights.status()["tiny"] == {"present": True, "size": file.size, "missing": 0, "stored": file.size}
+    folder = tmp_path / "other"
+    folder.mkdir()
+    assert weights.status()["tiny"]["stored"] == 0
+    assert calls == [tmp_path, tmp_path, folder]
+
+
 def test_removing_a_stopped_download_drops_its_partial_bytes(monkeypatch):
     file = pinned()
     model = catalog.Model("tiny", "Tiny", "me", "roformer", (file,), {"vocals": "vocals"}, "MIT", "https://x")
