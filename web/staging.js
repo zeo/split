@@ -73,12 +73,19 @@ export class StagedList {
 // The dock and detail buttons share a single pending retry per row. Keep
 // keyboard focus on the active button and guard both activation paths here.
 export function queueRetries(state, rows, detail, post, render) {
-  let following = null;
+  let revision = 0;
   const pending = (button) => button?.getAttribute("aria-disabled") === "true";
 
   function selectJob(id) {
-    following = null;
+    revision++;
     state.selected = id;
+  }
+
+  // Follow the latest submit or retry only until another choice is made.
+  // Staging more files counts even when the selection was already empty.
+  function beginFollow() {
+    const current = ++revision;
+    return () => current === revision;
   }
 
   function showRetry(id) {
@@ -90,24 +97,23 @@ export function queueRetries(state, rows, detail, post, render) {
 
   async function retryJob(id, button = rows.get(id)?.retry) {
     if (!button || rows.get(id)?.retry !== button || pending(button)) return;
-    following = button;
+    const stillFollowing = beginFollow();
     button.setAttribute("aria-disabled", "true");
     if (state.selected === id) showRetry(id);
     try {
       const job = await post(id);
       // A newer selection or a replacement row owns the view now.
-      if (following === button && rows.get(id)?.retry === button) {
+      if (stillFollowing() && rows.get(id)?.retry === button) {
         selectJob(job.id);
         render();
       }
     } finally {
-      if (following === button) following = null;
       button.removeAttribute("aria-disabled");
       showRetry(state.selected);
     }
   }
 
-  return { selectJob, showRetry, retryJob };
+  return { selectJob, beginFollow, showRetry, retryJob };
 }
 
 // Progress updates mutate jobs in place. Keep only the fields used by taskLine;

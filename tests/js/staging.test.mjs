@@ -279,6 +279,29 @@ function retryFixture() {
   return { ...retry, state, rows, a, b, detail, calls, rendered, button };
 }
 
+test("a submitted batch follows only until another selection, staging action or retry", async () => {
+  const { beginFollow, selectJob, retryJob, calls, state, rendered } = retryFixture();
+  const first = beginFollow();
+  assert.ok(first());
+  selectJob("b");
+  selectJob("a");
+  assert.equal(first(), false);
+  selectJob(null);
+  const second = beginFollow();
+  selectJob(null); // new files while still in the intake view
+  assert.equal(second(), false);
+
+  const third = beginFollow();
+  const pending = retryJob("a");
+  assert.equal(third(), false);
+  const latest = beginFollow();
+  calls[0].resolve({ id: "older" });
+  await pending;
+  assert.ok(latest());
+  assert.equal(state.selected, null);
+  assert.deepEqual(rendered, []);
+});
+
 test("retry uses one request across both controls and releases them on failure or success", async () => {
   const { retryJob, calls, a, detail, rendered } = retryFixture();
   const first = retryJob("a", a);

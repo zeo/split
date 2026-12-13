@@ -409,6 +409,7 @@ async function separate() {
   const local = batch.filter((s) => s.path || s.stemOf);
   const files = batch.filter((s) => s.file);
   $("go").disabled = true;
+  const stillFollowing = beginFollow();
   try {
     const created = [];
     // each batch leaves the staging list once it is queued, so a failure in the next one is not resent twice
@@ -425,7 +426,7 @@ async function separate() {
       created.push(...(await api.post("/api/jobs", form)).jobs);
       staged.remove(files);
     }
-    selectJob(created[0]?.id ?? null);
+    if (stillFollowing()) selectJob(created[0]?.id ?? null);
   } catch (error) {
     notice(error.message);
   } finally {
@@ -477,7 +478,7 @@ function taskLine(job) {
 
 // rows persist by job id so a click that lands mid-update still reaches its button
 const jobRows = new Map();
-const { selectJob, showRetry, retryJob } = queueRetries(
+const { selectJob, beginFollow, showRetry, retryJob } = queueRetries(
   state, jobRows, $("progress-retry"), (id) => api.post(`/api/jobs/${id}/retry`), renderStage,
 );
 
