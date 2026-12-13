@@ -79,6 +79,22 @@ def _save_upload(upload, dest: Path) -> None:
         shutil.copyfileobj(upload, fh, 1 << 20)
 
 
+def _zip_stems(partial: Path, job_dir: Path, job: dict) -> None:
+    # ZipFile.write uses fresh 8 KiB chunks. Reuse one larger block across every stem.
+    block = memoryview(bytearray(1 << 14))
+    with zipfile.ZipFile(partial, "w", zipfile.ZIP_STORED) as archive:
+        for stem, name in job["outputs"].items():
+            path = job_dir / name
+            label = f"{job['name']} - {stem}.{job['format']}"
+            info = zipfile.ZipInfo.from_file(path, label)
+            if info.is_dir():
+                archive.write(path, label)
+                continue
+            with path.open("rb", buffering=0) as source, archive.open(info, "w") as target:
+                while count := source.readinto(block):
+                    target.write(block[:count])
+
+
 async def _body(request: Request) -> dict:
     try:
         body = await request.json()
@@ -390,9 +406,7 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
             # each request builds its own archive, so two clicks never write the same file
             partial = job_dir / f"stems.{uuid.uuid4().hex}.tmp"
             try:
-                with zipfile.ZipFile(partial, "w", zipfile.ZIP_STORED) as archive:
-                    for stem, name in job["outputs"].items():
-                        archive.write(job_dir / name, f"{job['name']} - {stem}.{job['format']}")
+                _zip_stems(partial, job_dir, job)
                 partial.replace(target)
             finally:
                 partial.unlink(missing_ok=True)

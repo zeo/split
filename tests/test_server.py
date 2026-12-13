@@ -118,6 +118,37 @@ def test_path_job_round_trip(client, tmp_path):
     assert client.get(f"/api/jobs/{job['id']}").status_code == 404
 
 
+def test_stem_zip_preserves_cached_bytes_and_file_metadata(client, tmp_path):
+    spec = {"paths": [str(song_in(tmp_path, "音楽.wav"))], "task": "band4"}
+    job = wait_for(client.jobs, authed(client, "POST", "/api/jobs", json=spec).json()["jobs"][0]["id"])
+    folder = client.jobs.job_dir(job["id"])
+    url = f"/api/jobs/{job['id']}/zip"
+    expected = io.BytesIO()
+    lengths = [0, 1, 16384, 49159]
+    rng = np.random.default_rng(42)
+    with zipfile.ZipFile(expected, "w", zipfile.ZIP_STORED) as archive:
+        for (stem, name), size in zip(job["outputs"].items(), lengths, strict=True):
+            path = folder / name
+            path.write_bytes(rng.bytes(size))
+            archive.write(path, f"{job['name']} - {stem}.{job['format']}")
+
+    assert client.get(url).content == expected.getvalue()
+    (folder / job["outputs"]["vocals"]).write_bytes(b"changed after the archive was built")
+    assert client.get(url).content == expected.getvalue()
+    assert not list(folder.glob("stems.*.tmp"))
+
+
+def test_stem_zip_does_not_publish_a_partial_archive(client, tmp_path):
+    spec = {"paths": [str(song_in(tmp_path, "Song.wav"))], "task": "vocals"}
+    job = wait_for(client.jobs, authed(client, "POST", "/api/jobs", json=spec).json()["jobs"][0]["id"])
+    folder = client.jobs.job_dir(job["id"])
+    (folder / job["outputs"]["instrumental"]).unlink()
+    with pytest.raises(FileNotFoundError):
+        client.get(f"/api/jobs/{job['id']}/zip")
+    assert not (folder / "stems.zip").exists()
+    assert not list(folder.glob("stems.*.tmp"))
+
+
 def test_export_all_writes_every_finished_job_without_overwriting(client, tmp_path):
     export = tmp_path / "export"
     export.mkdir()
