@@ -114,3 +114,113 @@ def test_removing_a_stopped_download_drops_its_partial_bytes(monkeypatch):
     weights.remove(model)
     assert not part_of(file).exists()
     assert weights.status()["tiny"]["stored"] == 0
+
+
+def test_complete_partial_is_verified_and_published_without_another_request(monkeypatch):
+    file = pinned()
+    part = part_of(file)
+    part.write_bytes(PAYLOAD)
+    ranges = serve(monkeypatch)
+    seen = []
+    weights._download(file, seen.append)
+
+    assert ranges == []
+    assert seen == [file.size]
+    assert not part.exists()
+    assert weights.file_path(file).read_bytes() == PAYLOAD
+    assert weights._ledger()[file.name][-1] == file.sha256
+    assert weights._trusted(file)
+
+
+@pytest.mark.parametrize("bad", [bytes(len(PAYLOAD)), PAYLOAD + b"extra"])
+def test_complete_but_invalid_partial_restarts_from_zero(monkeypatch, bad):
+    file = pinned()
+    part_of(file).write_bytes(bad)
+    ranges = serve(monkeypatch)
+    weights._download(file, lambda n: None)
+
+    assert ranges == [None]
+    assert not part_of(file).exists()
+    assert weights.file_path(file).read_bytes() == PAYLOAD
+    assert weights._trusted(file)
+
+
+def test_failed_publish_preserves_the_complete_partial_for_retry(monkeypatch):
+    file = pinned()
+    part = part_of(file)
+    part.write_bytes(PAYLOAD)
+    ranges = serve(monkeypatch)
+
+    handles = []
+    digest = hashlib.file_digest
+
+    def track(handle, algorithm):
+        handles.append(handle)
+        return digest(handle, algorithm)
+
+    def fail(source, target):
+        assert source == part and handles and handles[-1].closed
+        raise PermissionError("busy")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(hashlib, "file_digest", track)
+        patch.setattr(type(part), "replace", fail)
+        with pytest.raises(PermissionError, match="busy"):
+            weights._download(file, lambda n: None)
+    assert part.read_bytes() == PAYLOAD
+    assert not weights.file_path(file).exists()
+    assert file.name not in weights._ledger()
+    weights._download(file, lambda n: None)
+    assert ranges == []
+    assert weights.file_path(file).read_bytes() == PAYLOAD
+
+
+def test_changed_partial_is_not_published_or_stamped(monkeypatch, tmp_path):
+    file = pinned()
+    part = part_of(file)
+    part.write_bytes(PAYLOAD)
+    replacement = tmp_path / "replacement"
+    replacement.write_bytes(bytes(file.size))
+    digest = weights._sha256
+
+    def change_after_read(path):
+        result = digest(path)
+        # Another writer replaced the path, not the file that was hashed.
+        replacement.replace(path)
+        return result
+
+    monkeypatch.setattr(weights, "_sha256", change_after_read)
+    with pytest.raises(OSError, match="changed during its integrity check"):
+        weights._download(file, lambda n: None)
+    assert not weights.file_path(file).exists()
+    assert file.name not in weights._ledger()
+    assert part.read_bytes() == bytes(file.size)
+
+
+def test_two_fetchers_recover_a_complete_partial_only_once(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    file = pinned()
+    model = catalog.Model("tiny", "Tiny", "me", "roformer", (file,), {"vocals": "vocals"}, "MIT", "https://x")
+    part_of(file).write_bytes(PAYLOAD)
+    ranges = serve(monkeypatch)
+    calls = []
+    digest = weights._sha256
+    start = Barrier(2)
+
+    def ready_to_fetch(folder, needed, label):
+        start.wait(timeout=5)
+
+    def count(path):
+        calls.append(path)
+        return digest(path)
+
+    monkeypatch.setattr(weights.paths, "require_space", ready_to_fetch)
+    monkeypatch.setattr(weights, "_sha256", count)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(weights.fetch, [model, model]))
+    assert ranges == []
+    assert calls == [part_of(file)]
+    assert weights._trusted(file)
+    assert weights.file_path(file).read_bytes() == PAYLOAD

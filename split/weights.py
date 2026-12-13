@@ -6,6 +6,7 @@ import hashlib
 import http.client
 import json
 import os
+import stat
 import sys
 import threading
 import time
@@ -154,17 +155,22 @@ def _download(file: WeightFile, progress: Callable[[int], None]) -> None:
     part = target.with_name(target.name + ".part")
     offset = part.stat().st_size if part.exists() else 0
     if offset >= file.size:
+        # A stopped worker may have finished writing but not yet published the file.
+        # Size alone is never enough, even when resuming under the download lock.
+        if offset == file.size and _verified_partial(part, file):
+            part.replace(target)
+            _remember(file)
+            progress(offset)
+            return
         part.unlink()
         offset = 0
     request = urllib.request.Request(file.url, headers={"User-Agent": USER_AGENT})
     if offset:
         request.add_header("Range", f"bytes={offset}-")
-    digest = hashlib.sha256()
     with urllib.request.urlopen(request, timeout=60) as response:
         if offset and response.status != 206:
             offset = 0
-        if offset:
-            _hash_into(part, digest)
+        digest = _sha256(part) if offset else hashlib.sha256()
         with part.open("ab" if offset else "wb") as out:
             written = offset
             while chunk := response.read(CHUNK):
@@ -181,10 +187,27 @@ def _download(file: WeightFile, progress: Callable[[int], None]) -> None:
     _remember(file)
 
 
-def _hash_into(path: Path, digest) -> None:
-    with path.open("rb") as fh:
-        while chunk := fh.read(CHUNK):
-            digest.update(chunk)
+def _verified_partial(part: Path, file: WeightFile) -> bool:
+    before = part.stat(follow_symlinks=False)
+    if not stat.S_ISREG(before.st_mode):
+        return False
+    valid = _sha256(part).hexdigest() == file.sha256
+    # Another process may have replaced the path while we read the previous file.
+    after = part.stat(follow_symlinks=False)
+    if (
+        not os.path.samestat(before, after)
+        or before.st_size != file.size
+        or after.st_size != file.size
+        or before.st_mtime_ns != after.st_mtime_ns
+    ):
+        raise OSError(f"{file.name} changed during its integrity check, try downloading again")
+    return valid
+
+
+def _sha256(path: Path):
+    # file_digest reuses a bounded buffer, including for large resumed downloads.
+    with path.open("rb", buffering=0) as fh:
+        return hashlib.file_digest(fh, "sha256")
 
 
 def _ledger_path() -> Path:
@@ -231,9 +254,7 @@ def _trusted(file: WeightFile, deep: bool = True) -> bool:
     if not deep or _ledger().get(file.name) == [*_stamp(path), file.sha256]:
         return True
     # files from older builds were never hashed; check them once
-    digest = hashlib.sha256()
-    _hash_into(path, digest)
-    if digest.hexdigest() != file.sha256:
+    if _sha256(path).hexdigest() != file.sha256:
         return False
     _remember(file)
     return True
