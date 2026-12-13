@@ -7,8 +7,13 @@ function waveLayer(canvas, peaks, strength) {
   const height = canvas.clientHeight;
   if (!width || !height) return;
   const ratio = window.devicePixelRatio || 1;
-  canvas.width = Math.round(width * ratio);
-  canvas.height = Math.round(height * ratio);
+  const pixelWidth = Math.round(width * ratio);
+  const pixelHeight = Math.round(height * ratio);
+  // Assigning either dimension resets the whole context, even to the same
+  // value. Keep one reset on a repaint and only resize both when needed.
+  const resizeHeight = canvas.height !== pixelHeight;
+  if (!resizeHeight || canvas.width !== pixelWidth) canvas.width = pixelWidth;
+  if (resizeHeight) canvas.height = pixelHeight;
   const pen = canvas.getContext("2d");
   pen.setTransform(ratio, 0, 0, ratio, 0, 0);
   pen.clearRect(0, 0, width, height);

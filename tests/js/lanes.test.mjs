@@ -161,6 +161,44 @@ test("played and dim waveforms share geometry, not contrast or canvas state", ()
   }
 });
 
+test("a waveform repaint resets context once unless both pixel dimensions change", (t) => {
+  const ratio = window.devicePixelRatio;
+  t.after(() => { window.devicePixelRatio = ratio; });
+  const canvas = waveCanvas();
+  const size = { width: 300, height: 150 };
+  const resets = [];
+  for (const key of ["width", "height"]) {
+    Object.defineProperty(canvas, key, {
+      get() { return size[key]; },
+      set(value) {
+        size[key] = value;
+        resets.push(key);
+        canvas.pen.paths.length = 0;
+        canvas.pen.transform = null;
+      },
+    });
+  }
+  const paint = (width, height, expected) => {
+    canvas.clientWidth = width;
+    canvas.clientHeight = height;
+    drawWave(canvas, { peak: [1], rms: [0] }, "#abc");
+    assert.deepEqual(resets.splice(0), expected);
+    if (!expected.length) return;
+    const dpr = window.devicePixelRatio;
+    assert.deepEqual(size, { width: Math.round(width * dpr), height: Math.round(height * dpr) });
+    assert.deepEqual(canvas.pen.transform, [dpr, 0, 0, dpr, 0, 0]);
+    assert.deepEqual(canvas.pen.cleared, [0, 0, width, height]);
+    assert.equal(canvas.pen.paths.length, 2);
+  };
+  paint(4, 8, ["width", "height"]);
+  paint(6, 8, ["width"]);
+  paint(6, 10, ["height"]);
+  paint(6, 10, ["width"]);
+  paint(0, 10, []);
+  window.devicePixelRatio = 2;
+  paint(6, 10, ["width", "height"]);
+});
+
 test("uneven waveform columns aggregate or repeat buckets without skipping the last", () => {
   const values = [0.2, 0.4, 0.6, 0.8, 1];
   for (const expected of [[0.2, 0.6, 1], [0.2, 0.2, 0.4, 0.6, 0.6, 0.8, 1]]) {
