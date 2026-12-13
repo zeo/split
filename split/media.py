@@ -116,33 +116,56 @@ def encode(wav: Path, dest: Path, fmt: str, source: Source, gain: float = 1.0) -
         raise MediaError(f"Could not encode {dest.name}: {reason}")
 
 
-def _mix_blocks(tracks: list[tuple[sf.SoundFile, float]], output: sf.SoundFile) -> None:
+def _mix_blocks(tracks: list[tuple[sf.SoundFile, float]], output: sf.SoundFile, measure: bool) -> float:
     # Reuse a scratch block per channel count. Mono broadcasts over stereo as in a full-array sum.
     capacity = min(MIX_FRAMES, max(track.frames for track, _ in tracks)) or 1
-    widths = {track.channels for track, _ in tracks}
+    # Read a full-width first lane straight into the accumulator. A narrower first lane
+    # still needs a scratch block to broadcast mono over the output channels.
+    direct = tracks[0][0].channels == output.channels
+    widths = {track.channels for track, _ in (tracks[1:] if direct else tracks)}
     scratch = {n: np.empty((capacity, n), dtype="float32") for n in widths}
-    total = np.empty_like(scratch[output.channels])
+    total = np.empty((capacity, output.channels), dtype="float32")
+    loudest = 0.0
     while True:
         used = 0
         for index, (track, gain) in enumerate(tracks):
-            block = scratch[track.channels]
-            data = track.read(out=block)
-            used = max(used, len(data))
+            block = total if index == 0 and direct else scratch[track.channels]
+            count = track.buffer_read_into(block, "float32")
+            used = max(used, count)
             if gain != 1.0:
-                data *= gain
-            block[len(data) :] = 0  # shorter stems contribute silence
-            if index == 0:
-                total[:] = block
-            else:
+                block[:count] *= gain
+            if count < capacity:
+                block[count:] = 0  # shorter stems contribute silence
+            if index:
                 total += block
+            elif not direct:
+                total[:] = block
         if used:
-            output.write(total[:used])
+            mixed = total[:used]
+            output.write(mixed)
+            if measure:
+                # The FLOAT samples are on disk and this buffer is overwritten on the next pass.
+                loudest = np.maximum(loudest, np.abs(mixed, out=mixed).max())
         if used < capacity:
-            return
+            return float(loudest)
 
 
 def mix(sources: list[Path], dest: Path, gains: list[float] | None = None) -> Source:
     """Sum stems sample-by-sample, each scaled by its gain; folds model outputs and renders mixdowns."""
+    source, _ = _mix(sources, dest, gains, measure=False)
+    return source
+
+
+def mixdown(sources: list[Path], dest: Path, gains: list[float]) -> tuple[Source, float]:
+    """Mix the heard lanes and measure their trim without reading back the whole mix."""
+    source, loudest = _mix(sources, dest, gains, measure=True)
+    # NaN invalidates a whole group in peak(); leave that uncommon case to the existing scanner.
+    return source, shared_gain([dest]) if np.isnan(loudest) else _gain(loudest)
+
+
+def _mix(
+    sources: list[Path], dest: Path, gains: list[float] | None, *, measure: bool
+) -> tuple[Source, float]:
     # Stage beside the destination: a late read/write failure must never publish a partial mix.
     with TemporaryDirectory(dir=dest.parent) as folder:
         partial = Path(folder) / dest.name
@@ -154,10 +177,10 @@ def mix(sources: list[Path], dest: Path, gains: list[float] | None = None) -> So
             channels = max(track.channels for track, _ in tracks)
             rate = tracks[-1][0].samplerate
             output = stack.enter_context(sf.SoundFile(partial, "w", rate, channels, subtype="FLOAT"))
-            _mix_blocks(tracks, output)
+            loudest = _mix_blocks(tracks, output, measure)
             frames = output.frames
         partial.replace(dest)
-    return Source(sample_rate=rate, channels=channels, duration=frames / rate)
+    return Source(sample_rate=rate, channels=channels, duration=frames / rate), loudest
 
 
 def peak(wav: Path) -> float:
@@ -176,7 +199,10 @@ def peak(wav: Path) -> float:
 
 def shared_gain(wavs: list[Path]) -> float:
     """One gain for every stem, so none clips in a fixed-point format and the stems still sum to the mix."""
-    loudest = max((peak(w) for w in wavs), default=0.0)
+    return _gain(max((peak(w) for w in wavs), default=0.0))
+
+
+def _gain(loudest: float) -> float:
     return min(1.0, CEILING / loudest) if loudest else 1.0
 
 

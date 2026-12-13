@@ -342,8 +342,8 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
         token = uuid.uuid4().hex
         work, dest = job_dir / f"mix.{token}.wav", job_dir / f"mixdown.{token}.{fmt}"
         try:
-            source = media.mix(sources, work, list(heard.values()))
-            media.encode(work, dest, fmt, source, media.shared_gain([work]))
+            source, gain = media.mixdown(sources, work, list(heard.values()))
+            media.encode(work, dest, fmt, source, gain)
         except media.MediaError as exc:
             dest.unlink(missing_ok=True)
             raise HTTPException(500, str(exc)) from None

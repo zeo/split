@@ -116,7 +116,68 @@ def test_mix_preserves_float_samples_across_blocks(tmp_path, monkeypatch, channe
     assert actual.tobytes() == expected.tobytes()
 
 
-def test_mix_discards_partial_output_on_failure(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("frames", "channels"), [(0, 1), (1, 2), (65536, 1), (131075, 2), (8381, 4)])
+def test_mixdown_measures_written_samples_without_readback(tmp_path, monkeypatch, frames, channels):
+    rng = np.random.default_rng(42)
+    sources = [tmp_path / "left.wav", tmp_path / ("right.flac" if frames else "right.wav")]
+    a = rng.uniform(-0.2, 0.2, (max(0, frames - 13), 1)).astype("float32")
+    b = rng.uniform(-0.2, 0.2, (frames, channels)).astype("float32")
+    if frames:
+        b[-1, -1] = -0.95
+    sf.write(sources[0], a, 44100, subtype="FLOAT")
+    sf.write(sources[1], b, 48000, subtype="PCM_24")
+    gains = [0.5, 1.75]
+    reference, dest = tmp_path / "reference.wav", tmp_path / "mixed.wav"
+    info = media.mix(sources, reference, gains)
+    expected = media.shared_gain([reference])
+    monkeypatch.setattr(media, "peak", lambda path: pytest.fail("unnecessary mixdown scan"))
+    actual, gain = media.mixdown(sources, dest, gains)
+    assert (actual, gain) == (info, expected)
+    before, _ = sf.read(reference, dtype="float32", always_2d=True)
+    after, _ = sf.read(dest, dtype="float32", always_2d=True)
+    assert after.tobytes() == before.tobytes()
+
+
+def test_mixdown_preserves_nan_groups(tmp_path):
+    size = 1 << 18
+    data = np.zeros(2 * size, dtype="float32")
+    data[0] = 0.5
+    data[size] = 1.75
+    data[-1] = np.nan  # invalidate the whole second group, not just its last mix block
+    lane, dest = tmp_path / "lane.wav", tmp_path / "mixed.wav"
+    sf.write(lane, data, 44100, subtype="FLOAT")
+    _, gain = media.mixdown([lane], dest, [1.0])
+    assert gain == media.shared_gain([dest]) == 1.0
+
+
+def test_mixdown_writes_first_lane_buffer_without_copying_or_changing_signed_zero(tmp_path, monkeypatch):
+    monkeypatch.setattr(media, "MIX_FRAMES", 4)
+    source, dest = tmp_path / "source.wav", tmp_path / "mixed.wav"
+    samples = np.array([[-0.0, 0.0], [1.0, -0.5], [-0.0, -0.0], [0.0, -0.0], [-0.25, -0.0]], dtype="float32")
+    sf.write(source, samples, 44100, subtype="FLOAT")
+    read, write = sf.SoundFile.buffer_read_into, sf.SoundFile.write
+    buffers = []
+
+    def watch_read(track, block, dtype):
+        buffers.append(block)
+        return read(track, block, dtype)
+
+    def watch_write(output, data):
+        assert np.shares_memory(data, buffers[-1])
+        write(output, data)
+
+    monkeypatch.setattr(sf.SoundFile, "buffer_read_into", watch_read)
+    monkeypatch.setattr(sf.SoundFile, "write", watch_write)
+    _, gain = media.mixdown([source], dest, [1.0])
+    assert len(buffers) == 2 and buffers[0] is buffers[1]
+    assert gain == media.CEILING
+    actual, _ = sf.read(dest, dtype="float32")
+    assert actual.tobytes() == samples.tobytes()
+
+
+@pytest.mark.parametrize("render", [media.mix, media.mixdown])
+@pytest.mark.parametrize("operation", ["read", "write"])
+def test_mix_discards_partial_output_on_failure(tmp_path, monkeypatch, render, operation):
     monkeypatch.setattr(media, "MIX_FRAMES", 4)
     source, dest = tmp_path / "source.wav", tmp_path / "mix.wav"
     sf.write(source, np.zeros(13), 44100)
@@ -128,9 +189,19 @@ def test_mix_discards_partial_output_on_failure(tmp_path, monkeypatch):
             raise OSError("disk full")
         write(file, data)
 
-    monkeypatch.setattr(sf.SoundFile, "write", fail_after_one_block)
-    with pytest.raises(OSError, match="disk full"):
-        media.mix([source], dest)
+    read = sf.SoundFile.buffer_read_into
+
+    def fail_read(file, block, dtype):
+        if file.tell():
+            raise OSError("read failed")
+        return read(file, block, dtype)
+
+    if operation == "read":
+        monkeypatch.setattr(sf.SoundFile, "buffer_read_into", fail_read)
+    else:
+        monkeypatch.setattr(sf.SoundFile, "write", fail_after_one_block)
+    with pytest.raises(OSError, match="read failed" if operation == "read" else "disk full"):
+        render([source], dest, [1.0])
     assert dest.read_bytes() == b"previous"
     assert set(tmp_path.iterdir()) == {source, dest}
 
