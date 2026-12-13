@@ -1,6 +1,7 @@
 import { api, native, subscribe, whenNative } from "./api.js";
 import { drawWave, formatTime, playbackFrames, rulerRenderer } from "./lanes.js";
 import { Mixer } from "./mixer.js";
+import { StagedList } from "./staging.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -30,7 +31,6 @@ const state = {
   leadBack: saved.leadBack ?? {},
   mode: saved.mode ?? "balanced",
   format: saved.format ?? "wav",
-  staged: [],
   snapshot: { jobs: [], downloads: {}, opened: { seq: 0 } },
   selected: null,
   openedSeq: null,
@@ -338,9 +338,10 @@ $("lead-back").addEventListener("change", (event) => {
 
 /* staging */
 
+const staged = new StagedList($("staged-list"), $("staged-title"), renderStage);
+
 function stage(items) {
-  const known = new Set(state.staged.map((s) => s.key));
-  for (const item of items) if (!known.has(item.key)) state.staged.push(item);
+  staged.add(items);
   state.selected = null;
   notice("");
   renderStage();
@@ -368,49 +369,31 @@ async function stageScanned(paths) {
   }
 }
 
-function renderStaged() {
-  const list = $("staged-list");
-  list.replaceChildren();
-  for (const item of state.staged) {
-    const row = document.createElement("li");
-    const name = document.createElement("span");
-    name.textContent = item.name;
-    const drop = document.createElement("button");
-    drop.type = "button";
-    drop.textContent = "remove";
-    drop.addEventListener("click", () => {
-      state.staged = state.staged.filter((s) => s !== item);
-      renderStage();
-    });
-    row.append(name, drop);
-    list.append(row);
-  }
-  const count = state.staged.length;
-  $("staged-title").textContent = count === 1 ? "1 file ready" : `${count} files ready`;
-}
-
 async function separate() {
   // the button stays disabled while a submit is in flight, so a second Enter cannot queue the batch twice
-  if (!state.staged.length || $("go").disabled) return;
+  if (!staged.size || $("go").disabled) return;
   const task = currentTask();
   const settings = { task: task.id, tier: currentTier(task).id, isolate: isolating(task), lead_back: splitting(task), mode: state.mode, stems: chosenStems(task), format: state.format };
-  const paths = state.staged.filter((s) => s.path).map((s) => s.path);
-  const stems = state.staged.filter((s) => s.stemOf).map((s) => s.stemOf);
-  const files = state.staged.filter((s) => s.file).map((s) => s.file);
+  // Only release the exact entries submitted, even if more files arrive during the request.
+  const batch = staged.items();
+  const local = batch.filter((s) => s.path || s.stemOf);
+  const files = batch.filter((s) => s.file);
   $("go").disabled = true;
   try {
     const created = [];
     // each batch leaves the staging list once it is queued, so a failure in the next one is not resent twice
-    if (paths.length || stems.length) {
+    if (local.length) {
+      const paths = local.filter((s) => s.path).map((s) => s.path);
+      const stems = local.filter((s) => s.stemOf).map((s) => s.stemOf);
       created.push(...(await api.post("/api/jobs", { ...settings, paths, stems_of: stems })).jobs);
-      state.staged = state.staged.filter((s) => !s.path && !s.stemOf);
+      staged.remove(local);
     }
     if (files.length) {
       const form = new FormData();
       for (const [key, value] of Object.entries(settings)) form.append(key, Array.isArray(value) ? value.join(",") : String(value));
-      for (const file of files) form.append("files", file);
+      for (const { file } of files) form.append("files", file);
       created.push(...(await api.post("/api/jobs", form)).jobs);
-      state.staged = state.staged.filter((s) => !files.includes(s.file));
+      staged.remove(files);
     }
     state.selected = created[0]?.id ?? null;
   } catch (error) {
@@ -542,8 +525,7 @@ function renderStage() {
   $("title-session").textContent = job ? job.name : "";
   if (!job) {
     closeSession();
-    renderStaged();
-    show(state.staged.length ? ["staged", "intake"] : ["intake"]);
+    show(staged.size ? ["staged", "intake"] : ["intake"]);
     document.title = "split";
     return;
   }
@@ -1188,7 +1170,7 @@ $("file-input").addEventListener("change", (event) => {
 });
 $("go").addEventListener("click", separate);
 $("clear-staged").addEventListener("click", () => {
-  state.staged = [];
+  staged.clear();
   renderStage();
 });
 
@@ -1214,7 +1196,7 @@ document.addEventListener("keydown", (event) => {
   }
   // Enter on a focused control belongs to that control
   const control = target instanceof Element && target.closest("button, a, select, textarea, [tabindex]");
-  if (event.key === "Enter" && !event.repeat && !control && state.staged.length && !state.selected) {
+  if (event.key === "Enter" && !event.repeat && !control && staged.size && !state.selected) {
     event.preventDefault();
     separate();
     return;
