@@ -189,11 +189,15 @@ def write_members(tmp_path, waves):
     return results
 
 
-@pytest.mark.parametrize(("frames", "keep"), [((27, 21), 0.5), ((16, 25), 0.2)])
+@pytest.mark.parametrize(
+    ("frames", "keep", "channels"), [((27, 21), 0.5, 1), ((16, 25), 0.2, 1), ((21, 27), 0.5, 2)]
+)
 @pytest.mark.parametrize("needed", [None, {"clean"}, {"noise"}])
-def test_residue_stops_at_shorter_stem_and_broadcasts_mono(tmp_path, monkeypatch, frames, keep, needed):
+def test_residue_stops_at_shorter_stem_and_broadcasts_mono(
+    tmp_path, monkeypatch, frames, keep, channels, needed
+):
     rng = np.random.default_rng(42)
-    clean = rng.standard_normal((frames[0], 1)).astype("float32")
+    clean = rng.standard_normal((frames[0], channels)).astype("float32")
     noise = rng.standard_normal((frames[1], 2)).astype("float32")
     stems = {"clean": tmp_path / "clean.wav", "noise": tmp_path / "noise.wav"}
     sf.write(stems["clean"], clean, 44100, subtype="FLOAT")
@@ -202,9 +206,12 @@ def test_residue_stops_at_shorter_stem_and_broadcasts_mono(tmp_path, monkeypatch
     monkeypatch.setattr(engine, "AVERAGE_FRAMES", 8)
     read = sf.SoundFile.read
     widths = []
+    buffers = {}
 
     def track(self, frames=-1, **kwargs):
         widths.append(frames)
+        block = kwargs["out"]
+        assert block is buffers.setdefault(self.name, block)
         return read(self, frames, **kwargs)
 
     with monkeypatch.context() as patch:
@@ -219,6 +226,45 @@ def test_residue_stops_at_shorter_stem_and_broadcasts_mono(tmp_path, monkeypatch
         actual, rate = sf.read(result[name], dtype="float32", always_2d=True)
         assert rate == 44100 and actual.shape == expected.shape
         assert actual.tobytes() == expected.tobytes()
+
+
+def test_residue_keeps_the_same_nan_payload_as_a_separate_sum(tmp_path):
+    stems = {"clean": tmp_path / "clean.wav", "noise": tmp_path / "noise.wav"}
+    clean = np.array([0x7FC00001], dtype="uint32").view("float32")
+    noise = np.array([0xFFC00002], dtype="uint32").view("float32")
+    sf.write(stems["clean"], clean, 44100, subtype="FLOAT")
+    sf.write(stems["noise"], noise, 44100, subtype="FLOAT")
+    step = Step(("denoise",), {"clean": "clean", "noise": "noise"}, keep=0.5)
+    result = engine.keep_residue(step, stems, tmp_path / "kept")
+    actual, _ = sf.read(result["clean"], dtype="float32")
+    assert actual.tobytes() == (clean + 0.5 * noise).tobytes()
+
+
+def test_residue_interrupted_read_preserves_inputs_and_previous_outputs(tmp_path, monkeypatch):
+    stems = {"clean": tmp_path / "clean.wav", "noise": tmp_path / "noise.wav"}
+    out = tmp_path / "kept"
+    out.mkdir()
+    for path in stems.values():
+        sf.write(path, np.ones((13, 2)), 44100, subtype="FLOAT")
+        (out / path.name).write_bytes(b"previous")
+    before = {name: path.read_bytes() for name, path in stems.items()}
+    monkeypatch.setattr(engine, "AVERAGE_FRAMES", 8)
+    read = sf.SoundFile.read
+
+    def interrupt(self, *args, **kwargs):
+        if self.tell() == 8:
+            raise InterruptedError("second block interrupted")
+        return read(self, *args, **kwargs)
+
+    monkeypatch.setattr(sf.SoundFile, "read", interrupt)
+    step = Step(("denoise",), {"clean": "clean", "noise": "noise"}, keep=0.5)
+    with pytest.raises(InterruptedError, match="second block"):
+        engine.keep_residue(step, stems, out)
+    assert {name: path.read_bytes() for name, path in stems.items()} == before
+    assert {p.name: p.read_bytes() for p in out.iterdir()} == {
+        "clean.wav": b"previous",
+        "noise.wav": b"previous",
+    }
 
 
 @pytest.mark.parametrize("needed", [None, {"clean"}, {"noise"}])

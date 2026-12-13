@@ -231,6 +231,7 @@ def work_bytes(recipe: list[Step], wanted: list[str], duration: float, rate: int
 def keep_residue(
     step: Step, merged: dict[str, Path], out: Path, needed: set[str] | None = None
 ) -> dict[str, Path]:
+    import numpy as np
     import soundfile as sf
 
     target, residue = list(step.outputs)[:2]
@@ -252,15 +253,30 @@ def keep_residue(
 
             write_signal = writer(target, max(source.channels, residual.channels))
             write_remainder = writer(residue, residual.channels)
+            clean_buffer = np.empty((min(AVERAGE_FRAMES, source.frames), source.channels), dtype="float32")
+            noise_buffer = np.empty(
+                (min(AVERAGE_FRAMES, residual.frames), residual.channels), dtype="float32"
+            )
+            # Equal-width Mild stems return identical halves of the noise. Keep a distinct
+            # sum buffer: adding in place can select the other NaN payload for two NaNs.
+            signal_buffer = None
+            if step.keep == 0.5 and source.channels == residual.channels:
+                size = min(len(clean_buffer), len(noise_buffer))
+                signal_buffer = np.empty((size, source.channels), dtype="float32")
             while True:
-                clean = source.read(AVERAGE_FRAMES, dtype="float32", always_2d=True)
-                noise = residual.read(AVERAGE_FRAMES, dtype="float32", always_2d=True)
+                clean = source.read(AVERAGE_FRAMES, out=clean_buffer)
+                noise = residual.read(AVERAGE_FRAMES, out=noise_buffer)
                 # Unlike averaging, mild denoise stops at the shorter input; don't pad the tail.
                 frames = min(len(clean), len(noise))
-                noise = noise[:frames]
-                returned = step.keep * noise
-                write_signal(clean[:frames] + returned)
-                write_remainder(returned if step.keep == 0.5 else (1 - step.keep) * noise)
+                clean, noise = clean[:frames], noise[:frames]
+                if signal_buffer is not None:
+                    noise *= 0.5
+                    write_signal(np.add(clean, noise, out=signal_buffer[:frames]))
+                    write_remainder(noise)
+                else:
+                    returned = step.keep * noise
+                    write_signal(clean + returned)
+                    write_remainder(returned if step.keep == 0.5 else (1 - step.keep) * noise)
                 if frames < AVERAGE_FRAMES:
                     break
         for key, path in kept.items():
