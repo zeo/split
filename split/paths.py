@@ -155,7 +155,10 @@ def export_stems(
                     break
                 rollback.callback(target.unlink, missing_ok=True)
                 with dest, source.open("rb") as src:
-                    shutil.copyfileobj(src, dest, 1 << 20)
+                    # Drop the old block before the next read; copyfileobj keeps both live.
+                    while block := src.read(1 << 20):
+                        dest.write(block)
+                        del block
             else:
                 rollback.pop_all()
                 return targets

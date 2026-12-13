@@ -1,5 +1,4 @@
 import io
-import shutil
 import zipfile
 from pathlib import Path
 from urllib.parse import unquote
@@ -196,21 +195,52 @@ def test_export_retries_the_whole_set_if_a_name_is_taken_midway(client, tmp_path
         assert not target.samefile(original)
 
 
+def test_export_continues_after_short_reads(client, tmp_path, monkeypatch):
+    spec = {"paths": [str(song_in(tmp_path, "Song.wav"))], "task": "vocals", "stems": ["vocals"]}
+    job = wait_for(client.jobs, authed(client, "POST", "/api/jobs", json=spec).json()["jobs"][0]["id"])
+    source = client.jobs.job_dir(job["id"]) / job["outputs"]["vocals"]
+    payload = np.random.default_rng(42).bytes((2 << 20) + 37)
+    source.write_bytes(payload)
+    export = tmp_path / "export"
+    export.mkdir()
+    open_file = Path.open
+
+    def short_reads(path, mode="r", *args, **kwargs):
+        handle = open_file(path, mode, *args, **kwargs)
+        if mode == "rb" and path == source:
+            read = handle.read
+            handle.read = lambda count: read(min(count, 65539))
+        return handle
+
+    monkeypatch.setattr(Path, "open", short_reads)
+    response = authed(client, "POST", f"/api/jobs/{job['id']}/export", json={"folder": str(export)})
+    assert response.status_code == 200
+    target = export / "Song - vocals.wav"
+    assert target.read_bytes() == payload
+    assert not target.samefile(source)
+
+
 def test_failed_export_cleans_up_only_this_songs_files(client, tmp_path, monkeypatch):
     song = song_in(tmp_path, "Song.wav")
     spec = {"paths": [str(song)], "task": "vocals"}
     job = wait_for(client.jobs, authed(client, "POST", "/api/jobs", json=spec).json()["jobs"][0]["id"])
     export = tmp_path / "export"
     previous = song_in(export, "Song - vocals.wav")
-    copy = shutil.copyfileobj
+    open_file = Path.open
 
-    def fill_disk(src, dest, length=0):
-        if Path(src.name).name == job["outputs"]["instrumental"]:
-            dest.write(b"partial")
-            raise OSError("disk full")
-        copy(src, dest, length)
+    def fill_disk(path, mode="r", *args, **kwargs):
+        handle = open_file(path, mode, *args, **kwargs)
+        if mode == "xb" and path == export / "Song (2) - instrumental.wav":
+            write = handle.write
 
-    monkeypatch.setattr(shutil, "copyfileobj", fill_disk)
+            def fail(data):
+                write(data[:7])
+                raise OSError("disk full")
+
+            handle.write = fail
+        return handle
+
+    monkeypatch.setattr(Path, "open", fill_disk)
     response = authed(client, "POST", f"/api/jobs/{job['id']}/export", json={"folder": str(export)})
     assert response.status_code == 500
     assert "Could not export Song" in response.json()["detail"]
