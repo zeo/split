@@ -1,7 +1,7 @@
 import { api, catalogUpdates, exportSession, native, subscribe, waveform, whenNative } from "./api.js";
 import { drawWave, formatTime, observeLanes, playbackFrames, rulerRenderer, TimelineDrag } from "./lanes.js";
 import { Mixer } from "./mixer.js";
-import { StagedList, queueProgress, stepsForStems, syncJobRows, updateTaskLabel } from "./staging.js";
+import { StagedList, downloading, queueProgress, stepsForStems, syncJobRows, syncModelRows, updateTaskLabel } from "./staging.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -605,6 +605,16 @@ function progressClock(job) {
   return `${text} · about ${formatTime((elapsed * (1 - fraction)) / fraction)} left`;
 }
 
+const modelSides = new Map();
+
+function paintDownload(id, percent) {
+  // Opening the sheet builds its bars from the current snapshot.
+  if (!$("models-sheet").open) return;
+  const fill = modelSides.get(id)?.querySelector(".bar span");
+  const width = `${percent}%`;
+  if (fill && fill.style.width !== width) fill.style.width = width;
+}
+
 const { updateProgressTimer, onProgress } = queueProgress(document, state, {
   tick() {
     const job = jobById(state.selected);
@@ -615,12 +625,7 @@ const { updateProgressTimer, onProgress } = queueProgress(document, state, {
     if (entry) fillJobRow(entry, job);
     if (state.selected === job.id) renderProgress(job);
   },
-  paintDownload(id, percent) {
-    // Opening the sheet builds its bars from the current snapshot.
-    if (!$("models-sheet").open) return;
-    const fill = document.querySelector(`.model-side .bar[data-model="${id}"] span`);
-    if (fill) fill.style.width = `${percent}%`;
-  },
+  paintDownload,
 });
 
 $("progress-cancel").addEventListener("click", () => api.post(`/api/jobs/${state.selected}/cancel`).catch(failed));
@@ -949,8 +954,8 @@ $("export").addEventListener("click", () => {
 function renderModels() {
   const list = $("model-list");
   list.replaceChildren();
+  modelSides.clear();
   for (const model of Object.values(state.catalog.models)) {
-    const download = state.snapshot.downloads[model.id];
     const item = document.createElement("li");
     item.className = "model";
     const title = document.createElement("div");
@@ -971,23 +976,8 @@ function renderModels() {
     meta.append(`${model.license} · ${megabytes(model.size)}${scores ? ` · SDR ${scores}` : ""} · `, link);
     const side = document.createElement("div");
     side.className = "model-side";
-    if (download && ["queued", "running"].includes(download.status)) {
-      const bar = document.createElement("span");
-      bar.className = "bar";
-      bar.dataset.model = model.id;
-      bar.innerHTML = "<span></span>";
-      bar.firstChild.style.width = `${Math.round((download.fraction || 0) * 100)}%`;
-      side.append(bar, actionButton("Stop", () => api.post(`/api/models/${model.id}/cancel`)));
-    } else {
-      const remove = actionButton("Remove", async () => { await api.remove(`/api/models/${model.id}`); await refreshCatalog(); });
-      if (model.present) side.append("Ready", remove);
-      else {
-        if (download?.status === "error") side.append(download.error);
-        side.append(actionButton("Download", () => api.post(`/api/models/${model.id}/download`)));
-        // a stopped download keeps its finished files and partial bytes for resuming
-        if (model.stored > 0) side.append(remove);
-      }
-    }
+    modelSides.set(model.id, side);
+    fillModelSide(model.id, side);
     item.append(title, side, meta);
     if (model.note) {
       const note = document.createElement("div");
@@ -999,6 +989,28 @@ function renderModels() {
   }
   const { count, size } = state.catalog.unused;
   if (count) list.append(leftovers(count, size));
+}
+
+function fillModelSide(id, side) {
+  const model = state.catalog.models[id];
+  const download = state.snapshot.downloads[id];
+  if (downloading(download)) {
+    const bar = document.createElement("span");
+    bar.className = "bar";
+    bar.dataset.model = model.id;
+    bar.innerHTML = "<span></span>";
+    bar.firstChild.style.width = `${Math.round((download.fraction || 0) * 100)}%`;
+    side.append(bar, actionButton("Stop", () => api.post(`/api/models/${model.id}/cancel`)));
+  } else {
+    const remove = actionButton("Remove", async () => { await api.remove(`/api/models/${model.id}`); await refreshCatalog(); });
+    if (model.present) side.append("Ready", remove);
+    else {
+      if (download?.status === "error") side.append(download.error);
+      side.append(actionButton("Download", () => api.post(`/api/models/${model.id}/download`)));
+      // a stopped download keeps its finished files and partial bytes for resuming
+      if (model.stored > 0) side.append(remove);
+    }
+  }
 }
 
 // checkpoints from older builds or swapped-out models that nothing in the catalog loads anymore
@@ -1339,13 +1351,13 @@ function onSnapshot(snapshot) {
     }
   }
   renderUpdate(snapshot.update);
-  const settled = Object.entries(snapshot.downloads).some(([id, d]) => d.status !== before[id]?.status && !["queued", "running"].includes(d.status));
+  const settled = Object.entries(snapshot.downloads).some(([id, d]) => d.status !== before[id]?.status && !downloading(d));
   // a finished job may have downloaded weights; count each one once, and none from before this page loaded
   const done = snapshot.jobs.filter((j) => j.status === "done").map((j) => j.id);
   const jobDone = state.finishedJobs !== null && done.some((id) => !state.finishedJobs.has(id));
   state.finishedJobs = new Set(done);
   if (settled || jobDone) refreshCatalog().catch((error) => console.warn("Could not refresh model status", error));
-  if ($("models-sheet").open) renderModels();
+  if ($("models-sheet").open) syncModelRows(modelSides, before, snapshot.downloads, fillModelSide, paintDownload);
   if (state.selected && !jobById(state.selected)) state.selected = null;
   renderStage();
 }

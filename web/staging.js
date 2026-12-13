@@ -111,6 +111,24 @@ export function syncJobRows(list, jobRows, jobs, create, fill) {
   if (reorder) list.replaceChildren(...jobs.map((j) => jobRows.get(j.id).row));
 }
 
+export function downloading(entry) {
+  return entry?.status === "queued" || entry?.status === "running";
+}
+
+// A snapshot can't change model metadata. Keep focused controls attached and
+// rebuild only the side of a row whose actions or error message changed.
+export function syncModelRows(sides, before, after, fill, paint) {
+  for (const [id, side] of sides) {
+    const prev = before[id], next = after[id];
+    if (downloading(prev) && downloading(next)) {
+      paint(id, Math.round((next.fraction || 0) * 100));
+    } else if (prev?.status !== next?.status || prev?.error !== next?.error) {
+      side.replaceChildren();
+      fill(id, side);
+    }
+  }
+}
+
 // Keep live state while hidden, but only run the elapsed clock and paint
 // progress when visible. Structural snapshots still render as usual.
 export function queueProgress(page, state, { tick, paintJob, paintDownload }) {

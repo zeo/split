@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { StagedList, queueProgress, stepsForStems, syncJobRows, updateTaskLabel } from "../../web/staging.js";
+import { StagedList, queueProgress, stepsForStems, syncJobRows, syncModelRows, updateTaskLabel } from "../../web/staging.js";
 
 function fixture() {
   const children = new Set();
@@ -214,4 +214,22 @@ test("the model preview keeps prerequisites but omits an unused final vocal step
   assert.deepEqual(stepsForStems(steps, ["instrumental", "noise"]), steps);
   const drums = [{ models: ["band"], outputs: [] }, { models: ["kit"], outputs: ["kick"] }];
   assert.deepEqual(stepsForStems(drums, ["kick"]), drums);
+});
+
+test("queue snapshots preserve model buttons and replace only changed controls", () => {
+  const calls = [];
+  const sides = new Map(["kept", "active", "failed", "added", "removed", "done"].map((id) =>
+    [id, { replaceChildren() { calls.push(`clear ${id}`); } }]));
+  const before = {
+    kept: { status: "done" }, active: { status: "queued" },
+    failed: { status: "error", error: "full" }, removed: { status: "running" }, done: { status: "running" },
+  };
+  const after = {
+    kept: { status: "done" }, active: { status: "running", fraction: 0.518 },
+    failed: { status: "error", error: "offline" }, added: { status: "queued" }, done: { status: "done" },
+  };
+  syncModelRows(sides, before, after, (id) => calls.push(id), (id, percent) => calls.push([id, percent]));
+  assert.deepEqual(calls, [
+    ["active", 52], "clear failed", "failed", "clear added", "added", "clear removed", "removed", "clear done", "done",
+  ]);
 });
