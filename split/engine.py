@@ -422,12 +422,18 @@ class Runner:
                     )
                 )
                 done += 1
+            if len(results) > 1 and not step.keep:
+                # A later model can use a stem that isn't itself exported (e.g. vocals for lead/back).
+                needed = {stem for stem, final in step.outputs.items() if final in wanted}
+                needed.update(later.input for later in recipe[step_index + 1 :])
+                results = [{key: path for key, path in result.items() if key in needed} for result in results]
             merged = self._combine(step, results, work / f"step{step_index}" / "combined")
             if step.keep:
                 merged = keep_residue(step, merged, work / f"step{step_index}" / "kept")
             available.update(merged)
             for stem, final in step.outputs.items():
-                finals.setdefault(final, []).append(merged[stem])
+                if final in wanted:
+                    finals.setdefault(final, []).append(merged[stem])
 
         progress("encode", "Finishing stems")
         peaks_dir = job_dir / "peaks" if request.get("waveforms", True) else None

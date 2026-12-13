@@ -121,6 +121,33 @@ def test_a_subset_of_stems_is_written_alone(monkeypatch, tmp_path):
 
 
 @needs_ffmpeg
+@pytest.mark.parametrize(
+    ("wanted", "lead_back", "expected"),
+    [
+        (["vocals"], False, [{"vocals"}]),
+        (["instrumental", "vocals"], False, [{"vocals", "instrumental"}]),
+        (["lead"], True, [{"vocals"}, {"lead"}]),
+        (["instrumental", "back"], True, [{"vocals", "instrumental"}, {"backing"}]),
+    ],
+)
+def test_ultra_blends_only_exports_and_later_inputs(monkeypatch, tmp_path, wanted, lead_back, expected):
+    runner = fake_runner(monkeypatch)
+    combine = runner._combine
+    blends = []
+
+    def track(step, results, out):
+        merged = combine(step, results, out)
+        blends.append(set(merged))
+        return merged
+
+    monkeypatch.setattr(runner, "_combine", track)
+    source = song(tmp_path / "in.wav", seconds=0.25)
+    _, result, _ = separate(runner, tmp_path, source, "vocals", "ultra", wanted, lead_back=lead_back)
+    assert list(result["outputs"]) == wanted
+    assert blends == expected
+
+
+@needs_ffmpeg
 def test_a_loud_original_is_trimmed_with_a_subset_of_stems(monkeypatch, tmp_path):
     runner = fake_runner(monkeypatch)
     source = song(tmp_path / "in.wav", amplitude=1.3, channels=2, subtype="FLOAT")
