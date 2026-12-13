@@ -296,6 +296,82 @@ def test_failed_balanced_blend_does_not_replace_a_complete_stem(tmp_path, monkey
     assert dest.read_bytes() == b"previous"
 
 
+@pytest.mark.parametrize(
+    ("algorithm", "channels", "frames", "bounded"),
+    [
+        ("uvr_max_spec", 2, 24575, False),
+        ("uvr_max_spec", 2, 24576, True),
+        ("uvr_max_spec", 2, 24577, True),
+        ("uvr_max_spec", 2, 24593, True),
+        ("uvr_max_spec", 2, 25600, True),
+        ("uvr_max_spec", 2, 8192, False),
+        ("uvr_max_spec", 1, 24593, False),
+        ("uvr_max_spec", 4, 24593, False),
+        ("uvr_min_spec", 2, 24593, False),
+    ],
+)
+def test_deep_stereo_matches_whole_track_at_seams(
+    tmp_path, monkeypatch, algorithm, channels, frames, bounded
+):
+    from audio_separator.separator.ensembler import Ensembler
+
+    size = 8 * engine.DEEP_HOP
+    monkeypatch.setattr(engine, "DEEP_FRAMES", size)
+    monkeypatch.setattr(engine, "DEEP_MIN_FRAMES", 3 * size)
+    rng = np.random.default_rng(42)
+    lengths = (frames, min(frames, size + 27), 11)
+    waves = [rng.uniform(-1, 1, (n, channels)).astype(np.float32) for n in lengths]
+    if frames > size:
+        waves[0][size - 1 : size + 2] = [[0.0], [1.0], [-1.0]]
+    step = Step(("a", "b", "c"), {"vocals": "vocals"}, algorithm=algorithm)
+    original = Ensembler(logging.getLogger("test"), algorithm=algorithm)
+    expected = original.ensemble([np.ascontiguousarray(w.T) for w in waves])
+    widths = []
+    read = sf.SoundFile.read
+
+    def track(self, frames=-1, *args, **kwargs):
+        widths.append(frames)
+        return read(self, frames, *args, **kwargs)
+
+    members = write_members(tmp_path, waves)
+    with monkeypatch.context() as patch:
+        patch.setattr(sf.SoundFile, "read", track)
+        merged = engine.Runner._combine(None, step, members, tmp_path / "out")
+    assert widths
+    if bounded:
+        assert all(0 < width <= size + 2 * engine.DEEP_HOP for width in widths)
+    else:
+        assert len(widths) == len(waves)
+    actual, rate = sf.read(merged["vocals"], dtype="float32", always_2d=True)
+    assert rate == 44100
+    assert actual.shape == expected.T.shape
+    assert actual.tobytes() == expected.T.tobytes()
+
+
+def test_deep_blend_discards_partial_output_on_failure(tmp_path, monkeypatch):
+    size = 8 * engine.DEEP_HOP
+    monkeypatch.setattr(engine, "DEEP_FRAMES", size)
+    monkeypatch.setattr(engine, "DEEP_MIN_FRAMES", 3 * size)
+    write = sf.SoundFile.write
+
+    def fail_on_second(self, data):
+        if self.frames:
+            raise OSError("second block failed")
+        write(self, data)
+
+    out = tmp_path / "out"
+    out.mkdir()
+    dest = out / "vocals.wav"
+    dest.write_bytes(b"previous")
+    members = write_members(tmp_path, [np.zeros((3 * size, 2), np.float32)] * 2)
+    monkeypatch.setattr(sf.SoundFile, "write", fail_on_second)
+    step = Step(("a", "b"), {"vocals": "vocals"}, algorithm="uvr_max_spec")
+    with pytest.raises(OSError, match="second block"):
+        engine.Runner._combine(None, step, members, out)
+    assert list(out.iterdir()) == [dest]
+    assert dest.read_bytes() == b"previous"
+
+
 def test_clear_ensemble_keeps_less_energy_than_deep(tmp_path):
     t = np.arange(44100 * 2) / 44100
     rng = np.random.default_rng(2)

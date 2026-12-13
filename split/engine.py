@@ -31,6 +31,9 @@ SHORTER_CHUNKS = "Ran with shorter chunks to fit in GPU memory"
 # a job writes float intermediates per model stem, so leave slack beyond the estimate
 SPARE = 256 << 20
 AVERAGE_FRAMES = 1 << 16
+DEEP_HOP = 1024
+DEEP_FRAMES = 512 * DEEP_HOP
+DEEP_MIN_FRAMES = 30 * media.WORK_RATE  # avoid chunk setup on short clips
 
 
 class _Bar:
@@ -260,7 +263,7 @@ def keep_residue(step: Step, merged: dict[str, Path], out: Path) -> dict[str, Pa
 
 
 def _average_stem(sources: list[Path], dest: Path, ensembler) -> None:
-    """Balanced ensembling is sample-local; spectral algorithms still need the whole track."""
+    """Average corresponding samples in bounded blocks, padding shorter members with silence."""
     import soundfile as sf
 
     # A failed block must not leave a truncated stem. Close every handle before renaming.
@@ -278,6 +281,51 @@ def _average_stem(sources: list[Path], dest: Path, ensembler) -> None:
                     break
                 output.write(combined.T)
         partial.replace(dest)
+
+
+def _deep_stereo(sources: list[Path], dest: Path, ensembler) -> bool:
+    """Bound the spectrograms for long, stereo Deep blends. Otherwise use the whole-track path."""
+    import numpy as np
+    import soundfile as sf
+
+    with ExitStack() as staging:
+        with ExitStack() as stack:
+            tracks = []
+            for source in sources:
+                track = stack.enter_context(sf.SoundFile(source))
+                if track.channels != 2 or not track.seekable():
+                    return False
+                tracks.append(track)
+            length = max(track.frames for track in tracks)
+            if length < DEEP_MIN_FRAMES:
+                return False
+            folder = staging.enter_context(TemporaryDirectory(dir=dest.parent))
+            partial = Path(folder) / dest.name
+            output = stack.enter_context(
+                sf.SoundFile(partial, "w", tracks[-1].samplerate, 2, subtype="FLOAT")
+            )
+
+            # UVR uses centered 2048-sample windows at a 1024-sample hop. Stay on that grid
+            # and include one extra hop at each edge for analysis and overlap-add.
+            for start in range(0, length, DEEP_FRAMES):
+                left = max(0, start - DEEP_HOP)
+                right = min(length, start + DEEP_FRAMES + DEEP_HOP)
+                waves = []
+                for track in tracks:
+                    if left:
+                        track.seek(min(left, track.frames))
+                    data = track.read(right - left, dtype="float32", always_2d=True)
+                    waves.append(np.ascontiguousarray(data.T))
+                # Deep selects each channel independently; only hold one channel's spectra at a time.
+                channels = [ensembler.ensemble([wave[i : i + 1] for wave in waves]) for i in range(2)]
+                combined = np.concatenate(channels, axis=0)[:, start - left :]
+                if right == length:
+                    # Preserve the inverse transform's own handling of the partial final hop.
+                    output.write(combined.T)
+                    break
+                output.write(combined[:, :DEEP_FRAMES].T)
+        partial.replace(dest)
+    return True
 
 
 class Runner:
@@ -501,6 +549,11 @@ class Runner:
                 _average_stem([result[stem] for result in results], path, ensembler)
                 merged[stem] = path
                 continue
+            if step.algorithm == "uvr_max_spec":
+                path = out / f"{stem}.wav"
+                if _deep_stereo([result[stem] for result in results], path, ensembler):
+                    merged[stem] = path
+                    continue
             waves = []
             for result in results:
                 data, rate = sf.read(result[stem], dtype="float32", always_2d=True)
