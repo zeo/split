@@ -2,7 +2,7 @@
 
 const shape = (value) => Math.min(1, value ** 0.62);
 
-export function drawWave(canvas, peaks, color, strength = 1) {
+function waveLayer(canvas, peaks, strength) {
   const width = canvas.clientWidth;
   const height = canvas.clientHeight;
   if (!width || !height) return;
@@ -13,28 +13,56 @@ export function drawWave(canvas, peaks, color, strength = 1) {
   pen.setTransform(ratio, 0, 0, ratio, 0, 0);
   pen.clearRect(0, 0, width, height);
   if (!peaks?.peak?.length) return;
+  const dim = Number(getComputedStyle(canvas).getPropertyValue("--wave-dim") || 0.42);
+  return { width, height, pen, strength, dim };
+}
 
+function paintWave(layers, peaks, color) {
+  const { width, height } = layers[0];
   const middle = height / 2;
   const reach = middle - 3;
   const buckets = peaks.peak.length;
   const columns = Math.max(1, Math.floor(width));
-  const dim = getComputedStyle(canvas).getPropertyValue("--wave-dim") || 0.42;
-
-  pen.fillStyle = color;
-  for (const [values, alpha] of [[peaks.peak, Number(dim)], [peaks.rms, 1]]) {
-    pen.globalAlpha = alpha * strength;
-    pen.beginPath();
+  for (const { pen } of layers) pen.fillStyle = color;
+  for (const key of ["peak", "rms"]) {
+    const values = peaks[key];
+    for (const { pen, strength, dim } of layers) {
+      pen.globalAlpha = key === "peak" ? dim * strength : strength;
+      pen.beginPath();
+    }
     for (let column = 0; column < columns; column++) {
       const from = Math.floor((column * buckets) / columns);
       const to = Math.max(from + 1, Math.floor(((column + 1) * buckets) / columns));
       let top = 0;
       for (let i = from; i < to && i < buckets; i++) top = Math.max(top, values[i]);
       const extent = Math.max(0.5, shape(top) * reach);
-      pen.rect(column, middle - extent, 1, extent * 2);
+      for (const { pen } of layers) pen.rect(column, middle - extent, 1, extent * 2);
     }
-    pen.fill();
+    for (const { pen } of layers) pen.fill();
   }
-  pen.globalAlpha = 1;
+  for (const { pen } of layers) pen.globalAlpha = 1;
+}
+
+// Played and unplayed layers normally share every rectangle. Keep their paths and alpha separate.
+export function drawWave(canvas, peaks, color, strength = 1, playedCanvas = null) {
+  const base = waveLayer(canvas, peaks, strength);
+  let played;
+  if (playedCanvas && playedCanvas !== canvas) {
+    try {
+      played = waveLayer(playedCanvas, peaks, 1);
+    } catch (error) {
+      // A broken overlay must not prevent the original layer from being drawn.
+      if (base) paintWave([base], peaks, color);
+      throw error;
+    }
+  }
+  if (base && played && base.width === played.width && base.height === played.height) {
+    paintWave([base, played], peaks, color);
+  } else {
+    if (base) paintWave([base], peaks, color);
+    if (played) paintWave([played], peaks, color);
+    if (playedCanvas === canvas) drawWave(canvas, peaks, color);
+  }
 }
 
 // Resize and paused seeks need one paint. Only a running transport needs the next one.

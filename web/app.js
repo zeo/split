@@ -691,8 +691,7 @@ async function openSession(job) {
       level: node.querySelector(".ladder span"),
     };
     lane.draw = () => {
-      drawWave(lane.dim, lane.peaks, colorOf(stem), 0.32);
-      drawWave(lane.lit, lane.peaks, colorOf(stem), 1);
+      drawWave(lane.dim, lane.peaks, colorOf(stem), 0.32, lane.lit);
       lane.level.style.setProperty("--ladder-h", `${lane.ladder.clientHeight}px`);
     };
     lane.observer = new ResizeObserver(() => {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { formatTime, rulerRenderer, rulerTicks } from "../../web/lanes.js";
+import { drawWave, formatTime, rulerRenderer, rulerTicks } from "../../web/lanes.js";
 
 test("times read as minutes and seconds", () => {
   assert.equal(formatTime(0), "0:00");
@@ -69,4 +69,74 @@ test("resized lanes share ruler marks until the scale or duration changes", () =
   assert.equal(ticks.querySelectorAll(".tick")[5].textContent, "0:10");
   paint(0);
   assert.deepEqual([...children], [loop]);
+});
+
+function waveCanvas(width = 2, height = 10, dim = "0.5") {
+  const pen = {
+    paths: [],
+    setTransform(...args) { this.transform = args; },
+    clearRect(...args) { this.cleared = args; },
+    beginPath() { this.path = []; },
+    rect(...args) { this.path.push(args); },
+    fill() { this.paths.push({ alpha: this.globalAlpha, rects: this.path }); },
+  };
+  return { clientWidth: width, clientHeight: height, dim, pen, getContext: () => pen };
+}
+
+globalThis.window = { devicePixelRatio: 1.5 };
+globalThis.getComputedStyle = (canvas) => ({ getPropertyValue: () => canvas.dim });
+
+test("played and dim waveforms share geometry, not contrast or canvas state", () => {
+  const dim = waveCanvas();
+  const lit = waveCanvas(2, 10, "0.34");
+  let reads = 0;
+  const peaks = { peak: [0, 0, 0.5, 1], rms: [0, 0, 0, 0] };
+  Object.defineProperty(peaks.peak, 0, { get() { reads++; return 0; } });
+  drawWave(dim, peaks, "#abc", 0.32, lit);
+  assert.equal(reads, 1);
+  assert.deepEqual(dim.pen.paths.map((p) => p.alpha), [0.16, 0.32]);
+  assert.deepEqual(lit.pen.paths.map((p) => p.alpha), [0.34, 1]);
+  for (const canvas of [dim, lit]) {
+    assert.deepEqual([canvas.width, canvas.height], [3, 15]);
+    assert.deepEqual(canvas.pen.transform, [1.5, 0, 0, 1.5, 0, 0]);
+    assert.deepEqual(canvas.pen.cleared, [0, 0, 2, 10]);
+    assert.equal(canvas.pen.fillStyle, "#abc");
+    assert.equal(canvas.pen.globalAlpha, 1);
+    assert.deepEqual(canvas.pen.paths[0].rects, [[0, 4.5, 1, 1], [1, 3, 1, 4]]);
+    assert.deepEqual(canvas.pen.paths[1].rects, [[0, 4.5, 1, 1], [1, 4.5, 1, 1]]);
+  }
+});
+
+test("differently sized and hidden waveform layers still draw independently", () => {
+  const peaks = { peak: [1, 0], rms: [0.2, 0] };
+  for (const [width, height] of [[0, 10], [2, 0], [1, 10], [2, 15]]) {
+    const dim = waveCanvas(width, height);
+    const lit = waveCanvas();
+    drawWave(dim, peaks, "#abc", 0.32, lit);
+    const single = waveCanvas(width, height);
+    drawWave(single, peaks, "#abc", 0.32);
+    assert.deepEqual(dim.pen.paths, single.pen.paths);
+    assert.equal(lit.pen.paths[0].rects.length, 2);
+    assert.deepEqual(lit.pen.paths[0].rects[0], [0, 3, 1, 4]);
+  }
+});
+
+test("an unavailable overlay does not suppress the base waveform or its error", () => {
+  const dim = waveCanvas();
+  const lit = waveCanvas();
+  lit.getContext = () => null;
+  assert.throws(() => drawWave(dim, { peak: [1], rms: [1] }, "#abc", 0.32, lit), TypeError);
+  assert.equal(dim.pen.paths.length, 2);
+});
+
+test("loading clears both canvases, and a reused canvas gets two separate paints", () => {
+  const dim = waveCanvas();
+  const lit = waveCanvas();
+  drawWave(dim, null, "#abc", 0.32, lit);
+  for (const canvas of [dim, lit]) {
+    assert.deepEqual(canvas.pen.cleared, [0, 0, 2, 10]);
+    assert.deepEqual(canvas.pen.paths, []);
+  }
+  drawWave(dim, { peak: [1], rms: [1] }, "#abc", 0.32, dim);
+  assert.deepEqual(dim.pen.paths.map((p) => p.alpha), [0.16, 0.32, 0.5, 1]);
 });
