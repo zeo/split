@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 globalThis.document = { querySelector: () => ({ content: "test-token" }) };
-const { api, catalogUpdates, exportSession, waveform } = await import("../../web/api.js");
+const { api, catalogUpdates, exportSession, takeOffer, waveform } = await import("../../web/api.js");
 delete globalThis.document;
 
 test("closing a preview drops pending peaks, including late headers and already reading bodies", async (t) => {
@@ -139,4 +139,41 @@ test("a failed catalog request still reports its error and allows an earlier suc
   first.resolve("ready");
   await earlier;
   assert.deepEqual(seen, ["ready"]);
+});
+
+test("desktop launch files arrive once, including when offered before the first snapshot", (t) => {
+  const page = { location: new URL("https://example.test/?view=ready#launch") };
+  const entry = {};
+  page.history = {
+    state: entry,
+    replaceState(state, title, url) {
+      assert.equal(state, entry);
+      assert.equal(url, "/?view=ready");
+      page.location = new URL(url, page.location);
+    },
+  };
+  globalThis.window = page;
+  t.after(() => { delete globalThis.window; });
+  const state = { openedSeq: null };
+  assert.ok(takeOffer(state, 1));
+  assert.equal(page.location.hash, "");
+  assert.ok(!takeOffer(state, 1)); // reconnect
+  assert.ok(!takeOffer({ openedSeq: null }, 1)); // reload
+  assert.ok(takeOffer(state, 2));
+  page.location.hash = "#launch";
+  const empty = { openedSeq: null };
+  assert.ok(!takeOffer(empty, 0));
+  assert.equal(page.location.hash, "");
+  assert.ok(takeOffer(empty, 1));
+});
+
+test("browser and direct links only receive offers after the initial snapshot", (t) => {
+  t.after(() => { delete globalThis.window; });
+  for (const hash of ["", "#still", "#job=song", "#launch&job=song"]) {
+    globalThis.window = { location: { hash } };
+    const state = { openedSeq: null };
+    assert.ok(!takeOffer(state, 7));
+    assert.ok(!takeOffer(state, 7));
+    assert.ok(takeOffer(state, 8));
+  }
 });

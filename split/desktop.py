@@ -280,7 +280,8 @@ def main(argv: list[str] | None = None) -> int:
     instance.write_text(json.dumps({"pid": os.getpid(), "port": port, "token": app.state.token}))
 
     bridge = Bridge()
-    url = f"http://127.0.0.1:{port}/"
+    # The first snapshot may already carry files from this launch.
+    url = f"http://127.0.0.1:{port}/#launch"
     window = webview.create_window(
         "split",
         html=BLANK,

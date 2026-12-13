@@ -1,4 +1,4 @@
-import { api, catalogUpdates, exportSession, native, subscribe, waveform, whenNative } from "./api.js";
+import { api, catalogUpdates, exportSession, native, subscribe, takeOffer, waveform, whenNative } from "./api.js";
 import { drawWave, formatTime, observeLanes, playbackFrames, rulerRenderer, TimelineDrag } from "./lanes.js";
 import { Mixer } from "./mixer.js";
 import { StagedList, downloading, queueProgress, stepsForStems, syncJobRows, syncModelRows, updateTaskLabel } from "./staging.js";
@@ -1364,9 +1364,7 @@ function onSnapshot(snapshot) {
   state.snapshot = snapshot;
   renderDevice(snapshot);
   renderStatus(snapshot);
-  if (state.openedSeq === null) state.openedSeq = snapshot.opened.seq;
-  else if (snapshot.opened.seq !== state.openedSeq) {
-    state.openedSeq = snapshot.opened.seq;
+  if (takeOffer(state, snapshot.opened.seq)) {
     if (snapshot.opened.paths.length) stagePaths(snapshot.opened.paths);
     if (snapshot.opened.error) {
       state.selected = null;

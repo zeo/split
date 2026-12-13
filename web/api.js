@@ -50,6 +50,19 @@ export async function waveform(url, signal, draw) {
   if (!signal.aborted) draw(peaks);
 }
 
+// The desktop can offer files before the page connects. Consume its launch
+// marker on the first snapshot so a reload won't stage the same files again.
+export function takeOffer(state, seq) {
+  let previous = state.openedSeq;
+  if (previous === null && window.location.hash === "#launch") {
+    const { history, location } = window;
+    history.replaceState(history.state, "", location.pathname + location.search);
+    previous = 0;
+  }
+  state.openedSeq = seq;
+  return previous !== null && seq !== previous;
+}
+
 // one stream carries a full snapshot whenever jobs, downloads or the device change,
 // and lighter progress events with the running numbers in between
 export function subscribe(onSnapshot, onProgress) {
