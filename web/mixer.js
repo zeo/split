@@ -82,7 +82,7 @@ export class Mixer {
       gain.connect(analyser).connect(this.master);
       this.channels.set(stem, { gain, analyser, db: 0, solo: false, mute: false, buffer: null, source: null, element: null, scratch: new Float32Array(1024) });
     }
-    await Promise.all(stems.map(async ({ stem, url }) => {
+    const loading = stems.map(async ({ stem, url }) => {
       const channel = this.channels.get(stem);
       if (this.mode === "media") {
         const element = new Audio();
@@ -104,10 +104,23 @@ export class Mixer {
         }
         const bytes = await response.arrayBuffer();
         if (generation !== this.generation) return;
-        channel.buffer = await context.decodeAudioData(bytes);
+        const buffer = await context.decodeAudioData(bytes);
+        if (generation !== this.generation) return;
+        channel.buffer = buffer;
       }
       if (generation === this.generation) onReady?.(stem);
-    }));
+    });
+    try {
+      await Promise.all(loading);
+    } catch (error) {
+      // A partial preview cannot play. Keep the faders usable, but release
+      // decoded audio and prevent late siblings from filling it back in.
+      if (generation === this.generation && this.mode === "buffer") {
+        this.generation++;
+        for (const channel of this.channels.values()) channel.buffer = null;
+      }
+      throw error;
+    }
     if (generation !== this.generation) return false;
     this.applyGains();
     return true;

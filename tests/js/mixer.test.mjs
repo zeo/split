@@ -338,3 +338,105 @@ test("failing to cancel an abandoned body does not fail the new session", async 
   assert.equal(await old, false);
   assert.equal(mixer.channels.get("vocals").buffer.duration, 30);
 });
+
+test("failed previews release decoded audio and ignore still loading lanes", async (t) => {
+  const fail = Promise.withResolvers();
+  const header = Promise.withResolvers();
+  const body = Promise.withResolvers();
+  const decode = Promise.withResolvers();
+  const ready = [];
+  let cancelled = 0;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url === "bad") return fail.promise;
+    if (url === "queued") return header.promise;
+    return { ok: true, arrayBuffer: async () => url === "reading" ? body.promise : url };
+  });
+  const calls = [];
+  t.mock.method(mixer.context, "decodeAudioData", async (url) => {
+    calls.push(url);
+    if (url === "decoding") await decode.promise;
+    return { duration: 30 };
+  });
+  const stems = ["first", "bad", "queued", "reading", "decoding"];
+  const loading = mixer.load(stems.map((stem) => ({ stem, url: stem })), 30, (stem) => ready.push(stem));
+  await settle();
+  assert.equal(mixer.channels.get("first").buffer.duration, 30);
+  fail.resolve({ ok: false, status: 404 });
+  await assert.rejects(loading, /bad track answered 404/);
+  assert.equal(mixer.channels.get("first").buffer, null);
+  header.resolve({ ok: true, body: { cancel() { cancelled++; } } });
+  body.resolve("reading");
+  decode.resolve();
+  await settle();
+  assert.deepEqual(calls, ["first", "decoding"]);
+  assert.deepEqual(ready, ["first"]);
+  assert.equal(cancelled, 1);
+  for (const channel of mixer.channels.values()) assert.equal(channel.buffer, null);
+  mixer.set("first", { mute: true });
+  assert.equal(gainOf("first"), 0);
+});
+
+test("a stale decode error cannot release a replacement preview", async (t) => {
+  const decode = Promise.withResolvers();
+  t.mock.method(globalThis, "fetch", async (url) => ({ ok: true, arrayBuffer: async () => url }));
+  t.mock.method(mixer.context, "decodeAudioData", async (url) => url === "old" ? decode.promise : { duration: 20 });
+  const old = mixer.load([{ stem: "vocals", url: "old" }], 30);
+  await settle();
+  assert.equal(await mixer.load([{ stem: "vocals", url: "new" }], 20), true);
+  decode.reject(new Error("broken audio"));
+  await assert.rejects(old, /broken audio/);
+  await mixer.play();
+  assert.equal(started.length, 1);
+  assert.equal(started[0].buffer.duration, 20);
+});
+
+test("the first preview error returns before stale siblings settle, and a retry survives them", async (t) => {
+  const first = Promise.withResolvers();
+  const late = Promise.withResolvers();
+  const queued = Promise.withResolvers();
+  const ready = [];
+  let cancelled = 0;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url === "queued") return queued.promise;
+    return { ok: true, arrayBuffer: async () => url === "late" ? late.promise : url };
+  });
+  t.mock.method(mixer.context, "decodeAudioData", async (url) => url === "bad" ? first.promise : { duration: 10 });
+  const stems = ["bad", "late", "queued"].map((stem) => ({ stem, url: stem }));
+  const load = mixer.load(stems, 20, (stem) => ready.push(stem));
+  await settle();
+  const failure = new DOMException("broken first track", "AbortError");
+  first.reject(failure);
+  await assert.rejects(load, (error) => error === failure);
+  assert.equal(await mixer.load([{ stem: "bad", url: "retry" }], 10, (stem) => ready.push(stem)), true);
+  late.reject(new Error("delayed body failure"));
+  queued.resolve({ ok: true, body: { cancel() { cancelled++; throw new Error("already closed"); } } });
+  await settle();
+  assert.equal(cancelled, 1);
+  assert.deepEqual(ready, ["bad"]);
+  assert.equal(mixer.channels.get("bad").buffer.duration, 10);
+});
+
+test("long previews still stream through media elements without fetching buffers", async (t) => {
+  const previous = globalThis.Audio;
+  globalThis.Audio = class {
+    play() { this.running = true; }
+    pause() { this.running = false; }
+  };
+  t.after(() => {
+    if (previous === undefined) delete globalThis.Audio;
+    else globalThis.Audio = previous;
+  });
+  t.mock.method(globalThis, "fetch", () => assert.fail("unexpected buffer fetch"));
+  const elements = [];
+  mixer.context.createMediaElementSource = (element) => { elements.push(element); return new FakeNode(); };
+  const tracks = ["original", "vocals"].map((stem) => ({ stem, url: stem }));
+  const ready = [];
+  assert.equal(await mixer.load(tracks, 1801, (stem) => ready.push(stem)), true);
+  assert.equal(mixer.mode, "media");
+  assert.deepEqual(ready, ["original", "vocals"]);
+  assert.deepEqual(elements.map((node) => node.src), ready);
+  await mixer.play();
+  assert.ok(elements.every((node) => node.running));
+  mixer.dispose();
+  assert.ok(elements.every((node) => !node.running && node.src === ""));
+});
