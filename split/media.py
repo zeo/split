@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
+from collections import deque
 from collections.abc import Iterable
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -44,26 +46,71 @@ class MediaError(RuntimeError):
     pass
 
 
+def _scan_folder(folder: str, remaining: int) -> tuple[list[Path], list[str]]:
+    files, children = [], []
+    error = None
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                try:
+                    directory = entry.is_dir(follow_symlinks=False)
+                except OSError:
+                    directory = False
+                if directory:
+                    children.append(entry.path)
+                stem, _, ext = entry.name.rpartition(".")
+                if not stem or ext.lower() not in EXTENSIONS:
+                    continue
+                path = Path(folder, entry.name)
+                try:
+                    if path.is_file():
+                        files.append(path)
+                except OSError as exc:
+                    error = exc
+                if error is not None or len(files) > remaining:
+                    # An interrupted directory listing counts as empty, even
+                    # if a candidate failed a stat or exceeded the file cap.
+                    deque(entries, maxlen=0)
+                    break
+    except OSError:
+        return [], []
+    if error is not None:
+        raise error
+    return files, children
+
+
+def _folder_files(root: Path, too_many: str) -> list[Path]:
+    files = []
+    # Match rglob's sibling order for names tied under the case-insensitive sort.
+    pending = [[str(root)]]
+    while pending:
+        for folder in pending.pop():
+            found, children = _scan_folder(folder, MAX_FILES - len(files))
+            files.extend(found)
+            if len(files) > MAX_FILES:
+                raise MediaError(too_many)
+            if children:
+                pending.append(children)
+    files.sort(key=lambda p: str(p).lower())
+    return files
+
+
 def collect(entries: Iterable[Path]) -> list[Path]:
     """Files as given, plus every audio or video file under any folder, in name order, each file once."""
-    found: dict[Path, Path] = {}
+    found: dict[str, Path] = {}
     too_many = f"That is more than {MAX_FILES} files, add them in smaller batches"
 
     def add(path: Path) -> None:
-        found.setdefault(path.resolve(), path)
+        # Keep the first spelling but not a second Path per file. Match pathlib's
+        # lowercased Windows comparison; POSIX realpath is already canonical.
+        key = str(path.resolve()).lower() if os.name == "nt" else os.path.realpath(path)
+        found.setdefault(key, path)
         if len(found) > MAX_FILES:
             raise MediaError(too_many)
 
     for entry in entries:
         if entry.is_dir():
-            inside = []
-            # stop walking as soon as the batch is too big, not after listing a whole drive
-            for path in entry.rglob("*"):
-                if path.suffix[1:].lower() in EXTENSIONS and path.is_file():
-                    inside.append(path)
-                    if len(inside) > MAX_FILES:
-                        raise MediaError(too_many)
-            for path in sorted(inside, key=lambda p: str(p).lower()):
+            for path in _folder_files(entry, too_many):
                 add(path)
         elif entry.is_file():
             add(entry)

@@ -2,6 +2,8 @@ import http.server
 import json
 import shutil
 import threading
+from contextlib import contextmanager
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -62,6 +64,76 @@ def test_decode_never_fetches_urls_a_playlist_names(tmp_path):
 def test_collect_lists_each_file_once(tmp_path):
     song = tone(tmp_path / "a.wav")
     assert media.collect([song, tmp_path, tmp_path / "." / "a.wav"]) == [song]
+
+
+def test_collect_scans_each_folder_once_with_sorted_media_and_explicit_files(tmp_path, monkeypatch):
+    folder = tmp_path / "set.MP4"
+    folder.mkdir()
+    first, second, nested = tmp_path / ".a.WAV", tmp_path / "b.mp3", folder / "song.fLaC"
+    cover = tmp_path / "cover.jpg"
+    for file in (second, nested, cover, first, tmp_path / ".wav", tmp_path / "mix.wav.bak"):
+        file.touch()
+
+    scans = []
+    scan = media.os.scandir
+
+    def track(path):
+        scans.append(Path(path))
+        return scan(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(media.os, "scandir", track)
+        assert media.collect([cover, second, tmp_path, first]) == [cover, second, first, nested]
+    assert scans == [tmp_path, folder]
+
+
+def test_collect_discards_partial_listings_but_propagates_file_errors(tmp_path, monkeypatch):
+    song = tmp_path / "a.wav"
+    song.touch()
+    scan = media.os.scandir
+
+    @contextmanager
+    def interrupted(path):
+        with scan(path) as entries:
+
+            def broken():
+                yield next(entries)
+                raise OSError("listing stopped")
+
+            yield broken()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(media.os, "scandir", interrupted)
+        assert media.collect([tmp_path]) == []
+
+    def denied(path):
+        raise PermissionError("cannot stat the file")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "is_file", denied)
+        with pytest.raises(PermissionError, match="cannot stat"):
+            media.collect([tmp_path])
+        patch.setattr(media.os, "scandir", interrupted)
+        assert media.collect([tmp_path]) == []
+
+
+def test_collect_keeps_file_aliases_but_does_not_follow_nested_folder_links(tmp_path):
+    folder = tmp_path / "album"
+    folder.mkdir()
+    target = tmp_path / "track.wav"
+    target.touch()
+    other = tmp_path / "outside"
+    other.mkdir()
+    (other / "skip.ogg").touch()
+    alias = folder / "alias.mp3"
+    try:
+        alias.symlink_to(target)
+        (folder / "missing.wav").symlink_to(tmp_path / "missing")
+        (folder / "linked").symlink_to(other, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    assert media.collect([folder, target]) == [alias]
+    assert media.collect([target, folder]) == [target]
 
 
 def test_decode_rejects_files_without_audio(tmp_path):
