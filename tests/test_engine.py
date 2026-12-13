@@ -381,6 +381,38 @@ def test_balanced_ensemble_streams_the_same_samples_across_unequal_tails(tmp_pat
     assert actual.tobytes() == whole.T.astype(np.float32).tobytes()
 
 
+@pytest.mark.parametrize("channels", [1, 2])
+def test_average_reuses_one_buffer_per_track_and_consumes_borrowed_output(tmp_path, monkeypatch, channels):
+    monkeypatch.setattr(engine, "AVERAGE_FRAMES", 8)
+    rng = np.random.default_rng(42)
+    inputs = [rng.standard_normal((n, channels), dtype=np.float32) for n in (19, 8, 3, 0)]
+    members = write_members(tmp_path, inputs)
+    buffers = {}
+    widths = []
+    read = sf.SoundFile.read
+
+    def observe(track, frames, *, out):
+        assert out is buffers.setdefault(track.name, out)
+        return read(track, frames, out=out)
+
+    class Borrow:
+        def ensemble(self, waves):
+            start = 8 * len(widths)
+            widths.append([wave.shape[1] for wave in waves])
+            for wave, data in zip(waves, inputs, strict=True):
+                assert wave.tobytes() == data[start : start + 8].T.tobytes()
+            return waves[0]
+
+    dest = tmp_path / "out.wav"
+    with monkeypatch.context() as patch:
+        patch.setattr(sf.SoundFile, "read", observe)
+        engine._average_stem([m["vocals"] for m in members], dest, Borrow())
+    assert widths == [[8, 8, 3, 0], [8, 0, 0, 0], [3, 0, 0, 0], [0, 0, 0, 0]]
+    assert sorted(map(len, buffers.values())) == [0, 3, 8, 8]
+    actual, _ = sf.read(dest, dtype="float32", always_2d=True)
+    assert actual.tobytes() == inputs[0].tobytes()
+
+
 def test_failed_balanced_blend_does_not_replace_a_complete_stem(tmp_path, monkeypatch):
     from audio_separator.separator.ensembler import Ensembler
 

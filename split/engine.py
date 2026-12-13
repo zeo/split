@@ -286,6 +286,7 @@ def keep_residue(
 
 def _average_stem(sources: list[Path], dest: Path, ensembler) -> None:
     """Average corresponding samples in bounded blocks, padding shorter members with silence."""
+    import numpy as np
     import soundfile as sf
 
     # A failed block must not leave a truncated stem. Close every handle before renaming.
@@ -295,13 +296,19 @@ def _average_stem(sources: list[Path], dest: Path, ensembler) -> None:
             tracks = [stack.enter_context(sf.SoundFile(path)) for path in sources]
             rate, channels = tracks[-1].samplerate, tracks[0].channels
             output = stack.enter_context(sf.SoundFile(partial, "w", rate, channels, subtype="FLOAT"))
+            # Each synchronous blend and write consumes the block before the next read.
+            readers = [
+                (track, np.empty((min(track.frames, AVERAGE_FRAMES), track.channels), dtype="float32"))
+                for track in tracks
+            ]
             while True:
                 # Keep every member in the average, even after EOF: the ensembler pads with silence.
-                waves = [track.read(AVERAGE_FRAMES, dtype="float32", always_2d=True).T for track in tracks]
+                waves = [track.read(AVERAGE_FRAMES, out=buffer).T for track, buffer in readers]
                 combined = ensembler.ensemble(waves)
                 if not combined.size:
                     break
                 output.write(combined.T)
+                del combined  # Do not keep the previous output during the next blend.
         partial.replace(dest)
 
 
