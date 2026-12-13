@@ -24,6 +24,19 @@ export const api = {
   remove: (url) => request("DELETE", url),
 };
 
+// A job completion and a model action can refresh the catalog at the same time.
+// Only a successful refresh supersedes the ones started before it.
+export function catalogUpdates(apply) {
+  let requested = 0, applied = 0;
+  return async () => {
+    const revision = ++requested;
+    const catalog = await api.get("/api/catalog");
+    if (revision < applied) return;
+    apply(catalog);
+    applied = revision;
+  };
+}
+
 // All waveforms in one preview share its lifetime, independently of audio playback.
 export async function waveform(url, signal, draw) {
   let peaks;

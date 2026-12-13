@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 globalThis.document = { querySelector: () => ({ content: "test-token" }) };
-const { api, exportSession, waveform } = await import("../../web/api.js");
+const { api, catalogUpdates, exportSession, waveform } = await import("../../web/api.js");
 delete globalThis.document;
 
 test("closing a preview drops pending peaks, including late headers and already reading bodies", async (t) => {
@@ -103,4 +103,40 @@ test("closing the preview during a copy does not hide a failed export", async (t
   copy.reject(failure);
   await assert.rejects(result, (error) => error === failure);
   assert.equal(saved.mock.callCount(), 0);
+});
+
+test("a late catalog response cannot undo a more recent model change", async (t) => {
+  const calls = [];
+  t.mock.method(api, "get", (url) => {
+    assert.equal(url, "/api/catalog");
+    const request = Promise.withResolvers();
+    calls.push(request);
+    return request.promise;
+  });
+  const seen = [];
+  const refresh = catalogUpdates((data) => seen.push(data));
+  const first = refresh();
+  const second = refresh();
+  const third = refresh();
+  calls[1].resolve("ready");
+  await second;
+  calls[0].resolve("pending");
+  await first;
+  calls[2].resolve("removed");
+  await third;
+  assert.deepEqual(seen, ["ready", "removed"]);
+});
+
+test("a failed catalog request still reports its error and allows an earlier success", async (t) => {
+  const first = Promise.withResolvers();
+  const failure = new Error("unavailable");
+  const get = t.mock.method(api, "get", () => Promise.reject(failure));
+  get.mock.mockImplementationOnce(() => first.promise);
+  const seen = [];
+  const refresh = catalogUpdates((data) => seen.push(data));
+  const earlier = refresh();
+  await assert.rejects(refresh(), (error) => error === failure);
+  first.resolve("ready");
+  await earlier;
+  assert.deepEqual(seen, ["ready"]);
 });

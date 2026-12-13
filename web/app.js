@@ -1,4 +1,4 @@
-import { api, exportSession, native, subscribe, waveform, whenNative } from "./api.js";
+import { api, catalogUpdates, exportSession, native, subscribe, waveform, whenNative } from "./api.js";
 import { drawWave, formatTime, observeLanes, playbackFrames, rulerRenderer, TimelineDrag } from "./lanes.js";
 import { Mixer } from "./mixer.js";
 import { StagedList, queueProgress, stepsForStems, syncJobRows, updateTaskLabel } from "./staging.js";
@@ -1289,12 +1289,12 @@ $("export-finished").addEventListener("click", async () => {
 
 /* boot */
 
-async function refreshCatalog() {
-  state.catalog = await api.get("/api/catalog");
+const refreshCatalog = catalogUpdates((catalog) => {
+  state.catalog = catalog;
   renderRail();
   renderStatus(state.snapshot);
   if ($("models-sheet").open) renderModels();
-}
+});
 
 function renderDevice(snapshot) {
   const device = $("device");
@@ -1344,7 +1344,7 @@ function onSnapshot(snapshot) {
   const done = snapshot.jobs.filter((j) => j.status === "done").map((j) => j.id);
   const jobDone = state.finishedJobs !== null && done.some((id) => !state.finishedJobs.has(id));
   state.finishedJobs = new Set(done);
-  if (settled || jobDone) refreshCatalog();
+  if (settled || jobDone) refreshCatalog().catch((error) => console.warn("Could not refresh model status", error));
   if ($("models-sheet").open) renderModels();
   if (state.selected && !jobById(state.selected)) state.selected = null;
   renderStage();
