@@ -238,6 +238,8 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
     @app.get("/api/events")
     async def events(request: Request) -> StreamingResponse:
         async def stream():
+            # Omit repeated JSON whitespace without building a new encoder on every tick.
+            encode = json.JSONEncoder(separators=(",", ":")).encode
             seen = (-1, -1)
             while not await request.is_disconnected():
                 latest = await asyncio.to_thread(store().wait, seen, 15.0)
@@ -246,9 +248,9 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
                     continue
                 # a full snapshot only when the list itself changed; ticks carry the running numbers
                 if latest[0] != seen[0]:
-                    yield f"data: {json.dumps(snapshot())}\n\n"
+                    yield f"data: {encode(snapshot())}\n\n"
                 else:
-                    yield f"event: progress\ndata: {json.dumps(store().progress())}\n\n"
+                    yield f"event: progress\ndata: {encode(store().progress())}\n\n"
                 seen = latest
                 await asyncio.sleep(0.1)
 
