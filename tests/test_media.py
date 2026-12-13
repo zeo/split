@@ -182,6 +182,53 @@ def test_waveform_reads_multiple_buckets_in_bounded_blocks(tmp_path, monkeypatch
     assert max(sizes) <= 128 * 1024
 
 
+@pytest.mark.parametrize(("frames", "channels"), [(0, 1), (3, 2), (8, 1), (9, 2), (19, 4)])
+def test_peak_reads_every_channel_and_tail_without_changing_samples(tmp_path, monkeypatch, frames, channels):
+    monkeypatch.setattr(media, "GAIN_FRAMES", 8)
+    data = np.zeros((frames, channels), dtype="float32")
+    if frames:
+        data[0, 0] = 0.75
+        data[-1, -1] = -1.375
+    wav = tmp_path / "stem.wav"
+    sf.write(wav, data, 44100, subtype="FLOAT")
+
+    assert media.peak(wav) == (1.375 if frames else 0.0)
+    assert media.shared_gain([wav]) == (media.CEILING / 1.375 if frames else 1.0)
+    actual, _ = sf.read(wav, always_2d=True, dtype="float32")
+    assert actual.tobytes() == data.tobytes()
+
+
+def test_peak_reuses_one_bounded_read_buffer(tmp_path, monkeypatch):
+    monkeypatch.setattr(media, "GAIN_FRAMES", 8)
+    wav = tmp_path / "stem.wav"
+    sf.write(wav, np.zeros((19, 2), dtype="float32"), 44100, subtype="FLOAT")
+    read = sf.SoundFile.buffer_read_into
+    seen = []
+
+    def measure(track, buffer, dtype):
+        frames = read(track, buffer, dtype)
+        if frames:
+            seen.append((buffer, frames))
+        return frames
+
+    monkeypatch.setattr(sf.SoundFile, "buffer_read_into", measure)
+    assert media.peak(wav) == 0.0
+    assert [n for _, n in seen] == [8, 8, 3]
+    assert all(buf is seen[0][0] and buf.shape == (8, 2) for buf, _ in seen)
+
+
+def test_peak_keeps_nan_handling_at_the_original_block_boundary(tmp_path):
+    size = 1 << 18
+    data = np.zeros(2 * size, dtype="float32")
+    data[0] = 0.5
+    data[size] = 1.75
+    data[-1] = np.nan  # the previous scanner ignored this whole second group
+    wav = tmp_path / "stem.wav"
+    sf.write(wav, data, 44100, subtype="FLOAT")
+    assert media.peak(wav) == 0.5
+    assert media.shared_gain([wav]) == 1.0
+
+
 def test_shared_gain_keeps_every_stem_under_the_ceiling(tmp_path):
     loud = np.full((10, 2), 1.4, dtype=np.float32)
     quiet = np.full((10, 2), 0.2, dtype=np.float32)

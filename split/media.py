@@ -9,6 +9,7 @@ import sys
 from collections.abc import Iterable
 from contextlib import ExitStack
 from dataclasses import dataclass
+from itertools import batched
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -25,6 +26,7 @@ MAX_FILES = 500
 PEAK_BUCKETS = 2400
 PEAK_READ_SAMPLES = 1 << 15
 MIX_FRAMES = 1 << 16
+GAIN_FRAMES = 1 << 15
 # -0.1 dBFS, leaving room for overshoot when resampling back to the source rate
 CEILING = 0.989
 
@@ -159,13 +161,17 @@ def mix(sources: list[Path], dest: Path, gains: list[float] | None = None) -> So
 
 
 def peak(wav: Path) -> float:
-    return max(
-        (
-            float(np.abs(block).max(initial=0.0))
-            for block in sf.blocks(wav, blocksize=1 << 18, dtype="float32")
-        ),
-        default=0.0,
-    )
+    with sf.SoundFile(wav) as track:
+        # Each block is disposable: read into the same scratch space and take its magnitude in place.
+        buffer = np.empty((min(track.frames, GAIN_FRAMES), track.channels), dtype="float32")
+
+        def levels():
+            while count := track.buffer_read_into(buffer, "float32"):
+                block = buffer[:count]
+                yield np.abs(block, out=block).max()
+
+        # Preserve the old 2**18-frame reduction boundaries, including how a NaN affects its group.
+        return max((float(np.max(group)) for group in batched(levels(), 8, strict=False)), default=0.0)
 
 
 def shared_gain(wavs: list[Path]) -> float:
