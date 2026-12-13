@@ -206,37 +206,57 @@ def _gain(loudest: float) -> float:
     return min(1.0, CEILING / loudest) if loudest else 1.0
 
 
-def peaks(wav: Path, buckets: int = PEAK_BUCKETS) -> dict:
-    """Per-bucket peak and RMS of the channel average, for drawing waveforms."""
-    peak, rms = [], []
+def _waveform_levels(track: sf.SoundFile, buckets: int) -> np.ndarray:
+    per_bucket = max(1, -(-track.frames // buckets))
+    size = -(-track.frames // per_bucket)
+    levels = np.empty((2, size), dtype="float64")
+    peak, rms = levels
+    pos = 0
 
     def reduce_rows(rows: np.ndarray) -> None:
-        # Keep the original float32 reductions and Python's four-decimal rounding.
+        nonlocal pos
+        end = pos + len(rows)
+        # Keep the original float32 reductions before widening their results.
         np.abs(rows, out=rows)
-        peak.extend(round(p, 4) for p in rows.max(axis=1).tolist())
+        peak[pos:end] = rows.max(axis=1)
         np.square(rows, out=rows)
-        rms.extend(round(r, 4) for r in np.sqrt(rows.mean(axis=1)).tolist())
+        rms[pos:end] = np.sqrt(rows.mean(axis=1))
+        pos = end
 
+    # Read whole buckets, with at most 128 KiB of input unless one bucket needs more.
+    count = max(1, PEAK_READ_SAMPLES // (track.channels * per_bucket))
+    buffer = np.empty((min(track.frames, count * per_bucket), track.channels), dtype="float32")
+    # Mono can use the input itself; stereo is the common model-output path.
+    scratch = buffer[:, 0] if track.channels == 1 else np.empty(len(buffer), dtype="float32")
+    while pos < size:
+        frames = track.buffer_read_into(buffer, "float32")
+        block = buffer[:frames]
+        mono = scratch[:frames]
+        if track.channels == 2:
+            np.add(block[:, 0], block[:, 1], out=mono)
+            mono *= 0.5
+        elif track.channels > 2:
+            block.mean(axis=1, out=mono)
+        end = frames - frames % per_bucket
+        if end:
+            reduce_rows(mono[:end].reshape(-1, per_bucket))
+        if end < frames:
+            reduce_rows(mono[end:].reshape(1, -1))  # don't dilute the final partial bucket
+        if frames < len(buffer):
+            break
+    return levels[:, :pos]
+
+
+def peaks(wav: Path, buckets: int = PEAK_BUCKETS) -> dict:
+    """Per-bucket peak and RMS of the channel average, for drawing waveforms."""
     with sf.SoundFile(wav) as track:
-        per_bucket = max(1, -(-track.frames // buckets))
-        # Read whole buckets, with at most 128 KiB of input unless one bucket needs more.
-        count = max(1, PEAK_READ_SAMPLES // (track.channels * per_bucket))
-        buffer = np.empty((min(track.frames, count * per_bucket), track.channels), dtype="float32")
-        # Mono can use the input itself; stereo is the common model-output path.
-        scratch = buffer[:, 0] if track.channels == 1 else np.empty(len(buffer), dtype="float32")
-        for block in track.blocks(out=buffer):
-            mono = scratch[: len(block)]
-            if track.channels == 2:
-                np.add(block[:, 0], block[:, 1], out=mono)
-                mono *= 0.5
-            elif track.channels > 2:
-                block.mean(axis=1, out=mono)
-            end = len(mono) - len(mono) % per_bucket
-            if end:
-                reduce_rows(mono[:end].reshape(-1, per_bucket))
-            if end < len(mono):
-                reduce_rows(mono[end:].reshape(1, -1))  # don't dilute the final partial bucket
-        return {"duration": track.frames / track.samplerate, "peak": peak, "rms": rms}
+        levels = _waveform_levels(track, buckets)
+        duration = track.frames / track.samplerate
+    # Every float32 times 10,000 is exact in float64, so ties round to even just
+    # as in round(float(value), 4). Rounding float32 directly loses that property.
+    levels.round(4, out=levels)
+    peak, rms = levels.tolist()
+    return {"duration": duration, "peak": peak, "rms": rms}
 
 
 def write_peaks(wav: Path, dest: Path) -> None:

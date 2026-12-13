@@ -236,21 +236,55 @@ def test_waveform_json_matches_individual_buckets(tmp_path, frames, channels):
     assert dest.read_text() == json.dumps({"duration": frames / 44100, "peak": peak, "rms": rms})
 
 
+def test_waveform_json_keeps_python_rounding_and_nonfinite_values(tmp_path):
+    # Both directions of a decimal tie, its immediate float32 neighbours and
+    # numbers for which rounding directly in float32 gives the wrong answer.
+    ties = np.array([0.03125, 0.09375, 0.12345, 0.00005], dtype="float32")
+    data = np.concatenate(
+        [
+            ties,
+            np.nextafter(ties, np.float32(0)),
+            np.nextafter(ties, np.float32(1)),
+            np.array([-0.0, 0.0, np.inf, -np.inf, np.nan], dtype="float32"),
+        ]
+    )
+    wav, dest = tmp_path / "stem.wav", tmp_path / "waveform.json"
+    sf.write(wav, data, 44100, subtype="FLOAT")
+    expected = [round(abs(value), 4) for value in data.tolist()]
+    media.write_peaks(wav, dest)
+    assert dest.read_text() == json.dumps({"duration": len(data) / 44100, "peak": expected, "rms": expected})
+
+
 def test_waveform_reads_multiple_buckets_in_bounded_blocks(tmp_path, monkeypatch):
     wav = tmp_path / "stem.wav"
     sf.write(wav, np.zeros((3 * 44100, 2), dtype="float32"), 44100, subtype="FLOAT")
-    read = sf.SoundFile.read
-    sizes = []
+    read = sf.SoundFile.buffer_read_into
+    seen = []
 
-    def measure(track, *args, **kwargs):
-        block = read(track, *args, **kwargs)
-        sizes.append(block.nbytes)
-        return block
+    def measure(track, buffer, dtype):
+        frames = read(track, buffer, dtype)
+        seen.append((buffer, frames))
+        return frames
 
-    monkeypatch.setattr(sf.SoundFile, "read", measure)
+    monkeypatch.setattr(sf.SoundFile, "buffer_read_into", measure)
     media.peaks(wav)
-    assert 1 < len(sizes) < 20
-    assert max(sizes) <= 128 * 1024
+    assert 1 < len(seen) < 20
+    assert sum(frames for _, frames in seen) == 3 * 44100
+    assert all(buf is seen[0][0] and buf.nbytes <= 128 * 1024 for buf, _ in seen)
+
+
+def test_waveform_only_reduces_the_decoded_tail(tmp_path, monkeypatch):
+    wav = tmp_path / "stem.wav"
+    sf.write(wav, np.full(15, 0.25, dtype="float32"), 44100, subtype="FLOAT")
+    read = sf.SoundFile.buffer_read_into
+
+    def short_read(track, buffer, dtype):
+        return read(track, buffer[:7], dtype)
+
+    monkeypatch.setattr(sf.SoundFile, "buffer_read_into", short_read)
+    # Five frames per bucket: a full bucket, then only two decoded frames.
+    data = media.peaks(wav, buckets=3)
+    assert data["peak"] == data["rms"] == [0.25, 0.25]
 
 
 @pytest.mark.parametrize(("frames", "channels"), [(0, 1), (3, 2), (8, 1), (9, 2), (19, 4)])
