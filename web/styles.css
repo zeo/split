@@ -574,7 +574,9 @@ button, h1, h2, .rule-head, .nav-item, .tier-blurb, .form-label, .dropzone-title
 .clock-total { font-family: var(--mono); font-size: 12px; color: var(--mute); }
 .mix-note { margin: 0 36px 10px; padding: 8px 12px; border: 1px solid var(--rule); border-radius: var(--r-ctl); color: var(--text); font-family: var(--head); }
 
-.lanes { position: relative; flex: 1; display: flex; flex-direction: column; min-height: 0; overflow-y: auto; border-top: 1px solid var(--rule); }
+.lanes { position: relative; flex: 1; min-height: 0; overflow-y: auto; border-top: 1px solid var(--rule); }
+.lane-stack { display: flex; flex-direction: column; min-height: 100%; pointer-events: none; }
+.lane-stack > .ruler, .lane-stack > .lane { pointer-events: auto; }
 .ruler { position: sticky; top: 0; z-index: 3; flex: none; display: grid; grid-template-columns: 268px minmax(0, 1fr); height: 22px; background: var(--bg-plate); border-bottom: 1px solid var(--rule); box-shadow: var(--seam); }
 .ruler-head { display: flex; align-items: center; padding-left: 14px; border-right: 1px solid var(--rule); font: 10px var(--mono); color: var(--mute); text-transform: var(--case); }
 .ruler-ticks { position: relative; overflow: hidden; cursor: ew-resize; }

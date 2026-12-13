@@ -108,6 +108,24 @@ test("a resize draws only changed lanes, then refreshes their shared ruler once"
   assert.equal(calls.length, 5);
 });
 
+test("a stack resize updates the ruler even when lanes stay capped, but not after closing", (t) => {
+  const observers = fakeObservers(t);
+  const stack = {};
+  const calls = [];
+  const lane = { dim: {}, draw: () => calls.push("draw") };
+  const stop = observeLanes([lane], () => calls.push("ruler"), stack);
+  const [observer] = observers;
+  assert.ok(observer.targets.has(stack));
+  observer.callback([{ target: stack }]);
+  assert.deepEqual(calls, ["ruler"]);
+  observer.callback([{ target: stack }, { target: lane.dim }]);
+  assert.deepEqual(calls, ["ruler", "draw", "ruler"]);
+  stop();
+  observer.callback([{ target: stack }]); // the next session reuses this same stack
+  assert.equal(observer.targets.size, 0);
+  assert.equal(calls.length, 3);
+});
+
 test("a broken lane still reports its error without blocking other lanes", (t) => {
   const observers = fakeObservers(t);
   const jobs = [];

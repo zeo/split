@@ -157,24 +157,30 @@ function ticksAtStep(duration, step) {
 }
 
 // All lanes share the ruler and loop overlay. Resize them once per delivery, after drawing changed lanes.
-export function observeLanes(lanes, renderRuler) {
+export function observeLanes(lanes, renderRuler, stack) {
   const targets = new Map(lanes.map((lane) => [lane.dim, lane]));
   const observer = new ResizeObserver((entries) => {
-    let drawn = false;
+    let changed = false;
     for (const { target } of entries) {
+      if (target === stack) {
+        changed = true;
+        continue;
+      }
       const lane = targets.get(target);
       if (!lane) continue;
       try {
         lane.draw();
-        drawn = true;
+        changed = true;
       } catch (error) {
         // A broken canvas must not hide errors or skip the other lanes.
         queueMicrotask(() => { throw error; });
       }
     }
-    if (drawn && targets.size) renderRuler();
+    if (changed && targets.size) renderRuler();
   });
   for (const canvas of targets.keys()) observer.observe(canvas);
+  // A lane at its maximum height won't follow every stack resize.
+  if (stack) observer.observe(stack);
   return () => {
     observer.disconnect();
     targets.clear();

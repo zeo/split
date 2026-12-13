@@ -670,6 +670,9 @@ function closeSession() {
   state.session.waveforms.abort();
   state.session.stopObserving?.();
   $("lanes").querySelectorAll(".lane").forEach((n) => n.remove());
+  // The old head can reach beyond the next song's right edge and force a scrollbar.
+  $("playhead").style.transform = "";
+  $("playhead").style.height = "";
   state.session = null;
   $("ab").setAttribute("aria-pressed", "false");
   renderLoop();
@@ -701,6 +704,7 @@ async function openSession(job) {
   const tracks = stems.map((stem) => ({ stem, url: `/api/jobs/${job.id}/stems/${stem}` }));
   if (job.original) tracks.unshift({ stem: ORIGINAL, url: `/api/jobs/${job.id}/original` });
   const template = $("lane-template");
+  const stack = $("lane-stack");
   for (const { stem } of tracks) {
     const node = template.content.firstElementChild.cloneNode(true);
     const index = stems.indexOf(stem);
@@ -733,14 +737,14 @@ async function openSession(job) {
       lane.level.style.setProperty("--ladder-h", `${lane.ladder.clientHeight}px`);
     };
     wireLane(lane);
-    $("lanes").append(node);
+    stack.append(node);
     session.lanes.push(lane);
     waveform(`/api/jobs/${job.id}/peaks/${stem}`, session.waveforms.signal, (peaks) => {
       lane.peaks = peaks;
       lane.draw();
     });
   }
-  session.stopObserving = observeLanes(session.lanes, renderRuler);
+  session.stopObserving = observeLanes(session.lanes, renderRuler, stack);
   renderRuler();
   renderTransport();
   // channels exist as soon as load starts, so mixer state can be set while the audio decodes
@@ -772,8 +776,13 @@ const paintRuler = rulerRenderer($("ruler-ticks"));
 
 function renderRuler() {
   requestFrame();
-  paintRuler(state.session?.job.duration || 0);
-  renderLoop();
+  const duration = state.session?.job.duration || 0;
+  paintRuler(duration);
+  // Measure only the actual lanes, never the absolute overlays' previous heights.
+  const height = duration && state.session.lanes.length ? `${$("lane-stack").scrollHeight}px` : "";
+  renderLoop(); // finish reading the wave geometry before changing either height
+  $("playhead").style.height = height;
+  $("loop-zone").style.height = height;
 }
 
 // drag across the ruler to set a loop, click to seek, shift-click to clear the loop
@@ -821,23 +830,23 @@ function renderLoop() {
   const band = $("loop-band");
   const zone = $("loop-zone");
   const visible = Boolean(region && duration);
+  if (visible) {
+    const left = `${(region.start / duration) * 100}%`;
+    const width = `${((region.end - region.start) / duration) * 100}%`;
+    const wave = state.session?.lanes[0]?.node.querySelector(".lane-wave");
+    if (wave) {
+      const span = wave.clientWidth;
+      Object.assign(zone.style, {
+        left: `${wave.offsetLeft + (region.start / duration) * span}px`,
+        width: `${((region.end - region.start) / duration) * span}px`,
+      });
+    }
+    Object.assign(band.style, { left, width });
+  }
   band.classList.toggle("hidden", !visible);
   zone.classList.toggle("hidden", !visible);
   band.classList.toggle("off", !draftRegion && !mixer.looping);
   zone.classList.toggle("off", !draftRegion && !mixer.looping);
-  if (visible) {
-    const left = `${(region.start / duration) * 100}%`;
-    const width = `${((region.end - region.start) / duration) * 100}%`;
-    Object.assign(band.style, { left, width });
-    const wave = state.session?.lanes[0]?.node.querySelector(".lane-wave");
-    if (wave) {
-      Object.assign(zone.style, {
-        left: `${wave.offsetLeft + (region.start / duration) * wave.clientWidth}px`,
-        width: `${((region.end - region.start) / duration) * wave.clientWidth}px`,
-        height: `${$("lanes").scrollHeight}px`,
-      });
-    }
-  }
   const loop = $("loop");
   loop.disabled = !mixer.region;
   loop.setAttribute("aria-pressed", String(mixer.looping));
@@ -931,15 +940,15 @@ function drawFrame() {
     const position = mixer.position();
     const clock = $("clock");
     const time = formatTime(position, true);
-    if (clock.textContent !== time) clock.textContent = time;
-    const lanes = $("lanes");
     const wave = session.lanes[0]?.node.querySelector(".lane-wave");
     if (wave && mixer.duration) {
-      const x = wave.offsetLeft + (position / mixer.duration) * wave.clientWidth;
-      $("playhead").style.transform = `translateX(${x - wave.offsetLeft}px)`;
-      $("playhead").style.left = `${wave.offsetLeft}px`;
-      $("playhead").style.height = `${lanes.scrollHeight}px`;
+      const left = wave.offsetLeft;
+      const x = left + (position / mixer.duration) * wave.clientWidth;
+      const head = $("playhead");
+      head.style.transform = `translateX(${x - left}px)`;
+      head.style.left = `${left}px`;
     }
+    if (clock.textContent !== time) clock.textContent = time;
     const played = mixer.duration ? Math.min(100, (position / mixer.duration) * 100) : 0;
     for (const lane of session.lanes) {
       lane.level.style.height = `${Math.round(mixer.level(lane.stem) * 100)}%`;
