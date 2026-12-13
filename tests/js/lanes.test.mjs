@@ -107,6 +107,22 @@ test("played and dim waveforms share geometry, not contrast or canvas state", ()
   }
 });
 
+test("uneven waveform columns aggregate or repeat buckets without skipping the last", () => {
+  const values = [0.2, 0.4, 0.6, 0.8, 1];
+  for (const expected of [[0.2, 0.6, 1], [0.2, 0.2, 0.4, 0.6, 0.6, 0.8, 1]]) {
+    const dim = waveCanvas(expected.length, 26);
+    const lit = waveCanvas(expected.length, 26);
+    drawWave(dim, { peak: values, rms: values }, "#abc", 0.32, lit);
+    const rects = expected.map((value, x) => {
+      const extent = value ** 0.62 * 10;
+      return [x, 13 - extent, 1, extent * 2];
+    });
+    for (const canvas of [dim, lit]) {
+      for (const path of canvas.pen.paths) assert.deepEqual(path.rects, rects);
+    }
+  }
+});
+
 test("differently sized and hidden waveform layers still draw independently", () => {
   const peaks = { peak: [1, 0], rms: [0.2, 0] };
   for (const [width, height] of [[0, 10], [2, 0], [1, 10], [2, 15]]) {

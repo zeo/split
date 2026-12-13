@@ -18,7 +18,8 @@ function waveLayer(canvas, peaks, strength) {
 }
 
 function paintWave(layers, peaks, color) {
-  const { width, height } = layers[0];
+  const { width, height, pen: base } = layers[0];
+  const overlay = layers[1]?.pen;
   const middle = height / 2;
   const reach = middle - 3;
   const buckets = peaks.peak.length;
@@ -30,13 +31,17 @@ function paintWave(layers, peaks, color) {
       pen.globalAlpha = key === "peak" ? dim * strength : strength;
       pen.beginPath();
     }
+    let from = 0;
     for (let column = 0; column < columns; column++) {
-      const from = Math.floor((column * buckets) / columns);
-      const to = Math.max(from + 1, Math.floor(((column + 1) * buckets) / columns));
+      const next = Math.floor(((column + 1) * buckets) / columns);
+      const to = Math.max(from + 1, next);
       let top = 0;
       for (let i = from; i < to && i < buckets; i++) top = Math.max(top, values[i]);
+      // Wide canvases repeat buckets; the next start is the boundary, not the padded end.
+      from = next;
       const extent = Math.max(0.5, shape(top) * reach);
-      for (const { pen } of layers) pen.rect(column, middle - extent, 1, extent * 2);
+      base.rect(column, middle - extent, 1, extent * 2);
+      overlay?.rect(column, middle - extent, 1, extent * 2);
     }
     for (const { pen } of layers) pen.fill();
   }
