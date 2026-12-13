@@ -65,6 +65,43 @@ export function drawWave(canvas, peaks, color, strength = 1, playedCanvas = null
   }
 }
 
+// Only the pointer that started a timeline gesture can move or finish it.
+// A lost capture, cancellation or session switch must not commit a draft loop.
+const DRAG_END = ["pointerup", "pointercancel", "lostpointercapture"];
+
+export class TimelineDrag {
+  current = null;
+
+  get active() {
+    return this.current !== null;
+  }
+
+  owns(node, pointerId) {
+    return this.active && this.current.node === node && this.current.pointerId === pointerId;
+  }
+
+  start(node, pointerId, finish) {
+    if (this.active) return false;
+    node.setPointerCapture(pointerId);
+    const stop = (event) => {
+      if (event && event.pointerId !== pointerId) return;
+      // A child canvas can lose an implicit touch capture to its parent.
+      if (event?.type === "lostpointercapture" && event.target !== node) return;
+      this.current = null;
+      for (const type of DRAG_END) node.removeEventListener(type, stop);
+      if (!event && node.hasPointerCapture(pointerId)) node.releasePointerCapture(pointerId);
+      finish?.(event?.type === "pointerup" ? event : null);
+    };
+    this.current = { node, pointerId, stop };
+    for (const type of DRAG_END) node.addEventListener(type, stop);
+    return true;
+  }
+
+  cancel() {
+    this.current?.stop();
+  }
+}
+
 // Resize and paused seeks need one paint. Only a running transport needs the next one.
 export function playbackFrames(mixer, draw) {
   let pending = false;

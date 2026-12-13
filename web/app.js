@@ -1,5 +1,5 @@
 import { api, native, subscribe, whenNative } from "./api.js";
-import { drawWave, formatTime, playbackFrames, rulerRenderer } from "./lanes.js";
+import { drawWave, formatTime, playbackFrames, rulerRenderer, TimelineDrag } from "./lanes.js";
 import { Mixer } from "./mixer.js";
 import { StagedList, syncJobRows, updateTaskLabel } from "./staging.js";
 
@@ -613,6 +613,7 @@ $("progress-retry").addEventListener("click", () => retrySelected().catch(failed
 
 function closeSession() {
   if (!state.session) return;
+  timelineDrag.cancel();
   mixer.dispose();
   for (const lane of state.session.lanes) lane.observer.disconnect();
   $("lanes").querySelectorAll(".lane").forEach((n) => n.remove());
@@ -727,6 +728,7 @@ function renderRuler() {
 }
 
 // drag across the ruler to set a loop, click to seek, shift-click to clear the loop
+const timelineDrag = new TimelineDrag();
 let draftRegion = null;
 
 function wireRuler() {
@@ -735,31 +737,32 @@ function wireRuler() {
     const box = ticks.getBoundingClientRect();
     return Math.max(0, Math.min(1, (event.clientX - box.left) / box.width)) * mixer.duration;
   };
+  let startX, anchor;
   ticks.addEventListener("pointerdown", (event) => {
-    if (!state.session?.ready || event.button !== 0) return;
+    if (!state.session?.ready || event.button !== 0 || timelineDrag.active) return;
     if (event.shiftKey) {
       mixer.setRegion(0, 0);
       renderLoop();
       return;
     }
-    ticks.setPointerCapture(event.pointerId);
-    const anchor = timeAt(event);
-    const startX = event.clientX;
-    let dragging = false;
-    const move = (step) => {
-      dragging ||= Math.abs(step.clientX - startX) > 4;
-      if (!dragging) return;
-      draftRegion = { start: Math.min(anchor, timeAt(step)), end: Math.max(anchor, timeAt(step)) };
-      renderLoop();
-    };
-    ticks.addEventListener("pointermove", move);
-    ticks.addEventListener("pointerup", (up) => {
-      ticks.removeEventListener("pointermove", move);
+    timelineDrag.start(ticks, event.pointerId, (up) => {
+      const dragging = draftRegion !== null;
       draftRegion = null;
-      if (dragging) mixer.setRegion(anchor, timeAt(up));
-      else mixer.seek(anchor);
+      if (up) {
+        if (dragging) mixer.setRegion(anchor, timeAt(up));
+        else mixer.seek(anchor);
+      }
       renderLoop();
-    }, { once: true });
+    });
+    anchor = timeAt(event);
+    startX = event.clientX;
+  });
+  ticks.addEventListener("pointermove", (step) => {
+    if (!timelineDrag.owns(ticks, step.pointerId)) return;
+    if (!draftRegion && Math.abs(step.clientX - startX) <= 4) return;
+    const at = timeAt(step);
+    draftRegion = { start: Math.min(anchor, at), end: Math.max(anchor, at) };
+    renderLoop();
   });
 }
 
@@ -834,21 +837,17 @@ function wireLane(lane) {
   });
   const wave = node.querySelector(".lane-wave");
   const hover = node.querySelector(".lane-hover");
-  const timeAt = (event) => {
-    const box = wave.getBoundingClientRect();
-    return Math.max(0, Math.min(1, (event.clientX - box.left) / box.width)) * mixer.duration;
-  };
+  const timeAt = (event, box = wave.getBoundingClientRect()) =>
+    Math.max(0, Math.min(1, (event.clientX - box.left) / box.width)) * mixer.duration;
   wave.addEventListener("pointermove", (event) => {
-    hover.textContent = formatTime(timeAt(event), true);
     const box = wave.getBoundingClientRect();
+    const at = timeAt(event, box);
+    setText(hover, formatTime(at, true));
     hover.style.left = `${Math.min(box.width - 56, event.clientX - box.left + 8)}px`;
+    if (timelineDrag.owns(wave, event.pointerId)) mixer.seek(at);
   });
   wave.addEventListener("pointerdown", (event) => {
-    wave.setPointerCapture(event.pointerId);
-    mixer.seek(timeAt(event));
-    const drag = (move) => mixer.seek(timeAt(move));
-    wave.addEventListener("pointermove", drag);
-    wave.addEventListener("pointerup", () => wave.removeEventListener("pointermove", drag), { once: true });
+    if (timelineDrag.start(wave, event.pointerId)) mixer.seek(timeAt(event));
   });
 }
 

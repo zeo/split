@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { drawWave, formatTime, rulerRenderer, rulerTicks } from "../../web/lanes.js";
+import { drawWave, formatTime, rulerRenderer, rulerTicks, TimelineDrag } from "../../web/lanes.js";
 
 test("times read as minutes and seconds", () => {
   assert.equal(formatTime(0), "0:00");
@@ -139,4 +139,53 @@ test("loading clears both canvases, and a reused canvas gets two separate paints
   }
   drawWave(dim, { peak: [1], rms: [1] }, "#abc", 0.32, dim);
   assert.deepEqual(dim.pen.paths.map((p) => p.alpha), [0.16, 0.32, 0.5, 1]);
+});
+
+class CaptureTarget extends EventTarget {
+  setPointerCapture(id) { this.captured = id; }
+  hasPointerCapture(id) { return this.captured === id; }
+  releasePointerCapture(id) { this.end("lostpointercapture", id); }
+  end(type, pointerId) {
+    if (this.hasPointerCapture(pointerId)) this.captured = null;
+    const event = Object.assign(new Event(type), { pointerId });
+    this.dispatchEvent(event);
+    return event;
+  }
+}
+
+test("only the captured pointer can move or commit the current gesture", () => {
+  const ticks = new CaptureTarget();
+  const wave = new CaptureTarget();
+  const drag = new TimelineDrag();
+  const finished = [];
+  assert.ok(drag.start(ticks, 7, (up) => finished.push(up)));
+  assert.equal(drag.start(wave, 8), false);
+  assert.equal(drag.owns(wave, 7), false);
+  assert.equal(drag.owns(ticks, 8), false);
+  for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) ticks.end(type, 8);
+  assert.ok(drag.owns(ticks, 7));
+  const up = ticks.end("pointerup", 7);
+  ticks.end("lostpointercapture", 7);
+  assert.deepEqual(finished, [up]);
+  assert.equal(drag.active, false);
+});
+
+test("cancel, capture loss and session close discard a draft and detach the old gesture", () => {
+  for (const type of ["pointercancel", "lostpointercapture", "close"]) {
+    const node = new CaptureTarget();
+    const drag = new TimelineDrag();
+    const finished = [];
+    drag.start(node, 1, (up) => finished.push(up));
+    if (type === "close") drag.cancel();
+    else node.end(type, 1);
+    assert.equal(drag.owns(node, 1), false);
+    assert.equal(node.hasPointerCapture(1), false);
+    node.end("pointerup", 1);
+    drag.cancel();
+    assert.deepEqual(finished, [null]);
+    assert.ok(drag.start(node, 1));
+    node.end("pointerup", 1);
+    assert.equal(drag.active, false);
+    assert.deepEqual(finished, [null]);
+  }
 });
