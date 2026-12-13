@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { StagedList, syncJobRows, updateTaskLabel } from "../../web/staging.js";
+import { StagedList, queueProgress, syncJobRows, updateTaskLabel } from "../../web/staging.js";
 
 function fixture() {
   const children = new Set();
@@ -135,4 +135,72 @@ test("task labels follow catalog and in-place changes but skip unchanged progres
   tasks = [{ label: "Other" }];
   update(job);
   assert.equal(text, "Other band mid clear false mp3");
+});
+
+function progressFixture(hidden = false) {
+  const page = new EventTarget();
+  page.hidden = hidden;
+  let timer = null;
+  page.defaultView = {
+    setInterval(fn, delay) {
+      assert.equal(delay, 1000);
+      assert.equal(timer, null);
+      timer = fn;
+      return 0;
+    },
+    clearInterval(id) { assert.equal(id, 0); timer = null; },
+  };
+  const state = { snapshot: {
+    jobs: [{ id: "a", status: "running" }],
+    downloads: { model: { status: "running", fraction: 0 } },
+  } };
+  const draws = [];
+  const handlers = queueProgress(page, state, {
+    tick() { draws.push("clock"); },
+    paintJob(job) { draws.push([job.id, job.fraction]); },
+    paintDownload(id, percent) { draws.push([id, percent]); },
+  });
+  return {
+    ...handlers, state, draws,
+    clock() { timer?.(); },
+    hide(value) { page.hidden = value; page.dispatchEvent(new Event("visibilitychange")); },
+  };
+}
+
+test("hidden progress stays current and restores once, with one clock only while visible", () => {
+  const ui = progressFixture();
+  ui.updateProgressTimer(true);
+  ui.updateProgressTimer(true);
+  ui.clock();
+  ui.hide(true);
+  for (const fraction of [0.2, 0.6]) {
+    ui.onProgress({ jobs: { a: { fraction } }, downloads: { model: { fraction } } });
+    ui.clock();
+  }
+  assert.equal(ui.state.snapshot.jobs[0].fraction, 0.6);
+  assert.equal(ui.state.snapshot.downloads.model.fraction, 0.6);
+  assert.deepEqual(ui.draws, ["clock"]);
+  ui.hide(false);
+  ui.clock();
+  ui.updateProgressTimer(false);
+  ui.clock();
+  assert.deepEqual(ui.draws, ["clock", ["a", 0.6], ["model", 60], "clock"]);
+});
+
+test("resuming uses a replacement snapshot, not completed, cancelled or removed work", () => {
+  const ui = progressFixture(true);
+  ui.updateProgressTimer(true);
+  ui.onProgress({ jobs: { a: { fraction: 0.2 } }, downloads: { model: { fraction: 0.4 } } });
+  ui.clock();
+  ui.state.snapshot = {
+    jobs: [{ id: "a", status: "done" }, { id: "b", status: "running", fraction: 0.7 }],
+    downloads: { model: { status: "cancelled" }, other: { status: "running", fraction: 0.52 } },
+  };
+  ui.updateProgressTimer(false);
+  ui.hide(false);
+  ui.clock();
+  ui.onProgress({ jobs: { b: { fraction: 0.76 }, missing: {} }, downloads: { other: { fraction: 0.523 } } });
+  assert.equal(ui.state.snapshot.downloads.other.fraction, 0.523);
+  ui.onProgress({ jobs: {}, downloads: { other: { fraction: 0.53 }, missing: { fraction: 1 } } });
+  assert.deepEqual(ui.draws, [["b", 0.7], ["other", 52], ["b", 0.76], ["other", 53]]);
 });

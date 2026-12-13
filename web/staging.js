@@ -103,3 +103,54 @@ export function syncJobRows(list, jobRows, jobs, create, fill) {
   }
   if (reorder) list.replaceChildren(...jobs.map((j) => jobRows.get(j.id).row));
 }
+
+// Keep live state while hidden, but only run the elapsed clock and paint
+// progress when visible. Structural snapshots still render as usual.
+export function queueProgress(page, state, { tick, paintJob, paintDownload }) {
+  let timer = null;
+  let running = false;
+  function updateProgressTimer(active) {
+    running = active;
+    if (running && !page.hidden) {
+      if (timer === null) timer = page.defaultView.setInterval(tick, 1000);
+    } else if (timer !== null) {
+      page.defaultView.clearInterval(timer);
+      timer = null;
+    }
+  }
+
+  page.addEventListener("visibilitychange", () => {
+    updateProgressTimer(running);
+    if (page.hidden) return;
+    // Use the latest snapshot. Jobs can finish or disappear while hidden.
+    const { jobs, downloads } = state.snapshot;
+    for (const job of jobs) {
+      if (job.status === "running") paintJob(job);
+    }
+    for (const [id, download] of Object.entries(downloads)) {
+      if (download.status === "running") paintDownload(id, Math.round(download.fraction * 100));
+    }
+  });
+
+  function onProgress(progress) {
+    const visible = !page.hidden;
+    const { jobs, downloads } = state.snapshot;
+    for (const [id, fields] of Object.entries(progress.jobs)) {
+      const job = jobs.find((j) => j.id === id);
+      if (!job) continue;
+      Object.assign(job, fields);
+      if (visible) paintJob(job);
+    }
+    for (const [id, { fraction }] of Object.entries(progress.downloads)) {
+      const download = downloads[id];
+      if (!download) continue;
+      const previous = download.fraction;
+      download.fraction = fraction;
+      if (!visible) continue;
+      const percent = Math.round(fraction * 100);
+      if (percent !== Math.round(previous * 100)) paintDownload(id, percent);
+    }
+  }
+
+  return { updateProgressTimer, onProgress };
+}

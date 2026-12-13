@@ -1,7 +1,7 @@
 import { api, native, subscribe, whenNative } from "./api.js";
 import { drawWave, formatTime, playbackFrames, rulerRenderer, TimelineDrag } from "./lanes.js";
 import { Mixer } from "./mixer.js";
-import { StagedList, syncJobRows, updateTaskLabel } from "./staging.js";
+import { StagedList, queueProgress, syncJobRows, updateTaskLabel } from "./staging.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -465,7 +465,7 @@ function jobRow(id) {
   row.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && event.target === row) pick();
   });
-  return { row, name, task, bar, text, actions, status: null, label: null, percent: null, message: null };
+  return { row, name, task, bar, text, actions, status: null, selected: null, label: null, percent: null, message: null };
 }
 
 function setText(node, value) {
@@ -473,7 +473,11 @@ function setText(node, value) {
 }
 
 function fillJobRow(entry, job) {
-  entry.row.classList.toggle("selected", job.id === state.selected);
+  const selected = job.id === state.selected;
+  if (entry.selected !== selected) {
+    entry.row.classList.toggle("selected", selected);
+    entry.selected = selected;
+  }
   setText(entry.name, job.name);
   updateTaskLabel(entry, job, state.catalog.tasks, taskLine);
   const percent = Math.round((job.fraction || 0) * 100);
@@ -539,6 +543,7 @@ function renderStage() {
   renderProgress(job);
 }
 
+let progressStatus = null;
 function renderProgress(job) {
   setText($("progress-name"), job.name);
   setText($("progress-task"), jobRows.get(job.id)?.task.textContent ?? taskLine(job));
@@ -553,9 +558,12 @@ function renderProgress(job) {
   if (meter.getAttribute("aria-valuenow") !== percent) meter.setAttribute("aria-valuenow", percent);
   const detail = job.status === "queued" ? "Waiting for the job ahead of it" : job.status === "running" ? job.detail : STATUS_TEXT[job.status] ?? "";
   setText($("progress-detail"), detail);
-  $("progress-error").classList.toggle("hidden", job.status !== "error");
   setText($("progress-error"), job.error ?? "");
   setText($("progress-clock"), progressClock(job));
+  // These controls depend on status alone, not the moving numbers.
+  if (progressStatus === job.status) return;
+  progressStatus = job.status;
+  $("progress-error").classList.toggle("hidden", job.status !== "error");
   $("progress-cancel").classList.toggle("hidden", !["queued", "running"].includes(job.status));
   $("progress-retry").classList.toggle("hidden", !["error", "cancelled"].includes(job.status));
   $("progress-copy").classList.toggle("hidden", job.status !== "error");
@@ -589,18 +597,23 @@ function progressClock(job) {
   return `${text} · about ${formatTime((elapsed * (1 - fraction)) / fraction)} left`;
 }
 
-let progressTimer = null;
-function updateProgressTimer(running) {
-  if (running && progressTimer === null) {
-    progressTimer = setInterval(() => {
-      const job = jobById(state.selected);
-      if (job?.status === "running") setText($("progress-clock"), progressClock(job));
-    }, 1000);
-  } else if (!running && progressTimer !== null) {
-    clearInterval(progressTimer);
-    progressTimer = null;
-  }
-}
+const { updateProgressTimer, onProgress } = queueProgress(document, state, {
+  tick() {
+    const job = jobById(state.selected);
+    if (job?.status === "running") setText($("progress-clock"), progressClock(job));
+  },
+  paintJob(job) {
+    const entry = jobRows.get(job.id);
+    if (entry) fillJobRow(entry, job);
+    if (state.selected === job.id) renderProgress(job);
+  },
+  paintDownload(id, percent) {
+    // Opening the sheet builds its bars from the current snapshot.
+    if (!$("models-sheet").open) return;
+    const fill = document.querySelector(`.model-side .bar[data-model="${id}"] span`);
+    if (fill) fill.style.width = `${percent}%`;
+  },
+});
 
 $("progress-cancel").addEventListener("click", () => api.post(`/api/jobs/${state.selected}/cancel`).catch(failed));
 const retrySelected = async () => {
@@ -1310,22 +1323,6 @@ function renderStatus(snapshot) {
   if (state.catalog) {
     const models = Object.values(state.catalog.models);
     $("models-ready").textContent = `${models.filter((m) => m.present).length} of ${models.length} ready`;
-  }
-}
-
-function onProgress(progress) {
-  for (const [id, fields] of Object.entries(progress.jobs)) {
-    const job = jobById(id);
-    if (!job) continue;
-    Object.assign(job, fields);
-    const entry = jobRows.get(id);
-    if (entry) fillJobRow(entry, job);
-    if (state.selected === id) renderProgress(job);
-  }
-  for (const [id, { fraction }] of Object.entries(progress.downloads)) {
-    if (state.snapshot.downloads[id]) state.snapshot.downloads[id].fraction = fraction;
-    const fill = document.querySelector(`.model-side .bar[data-model="${id}"] span`);
-    if (fill) fill.style.width = `${Math.round(fraction * 100)}%`;
   }
 }
 
