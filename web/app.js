@@ -93,7 +93,7 @@ function radio(container, items, current, onPick) {
     button.setAttribute("role", "radio");
     button.setAttribute("aria-checked", String(item.id === current));
     button.textContent = item.label;
-    button.addEventListener("click", () => onPick(item.id));
+    button.addEventListener("click", (event) => onPick(item.id, event.currentTarget));
     container.append(button);
   }
 }
@@ -140,24 +140,39 @@ function renderTasks() {
   }
 }
 
+// Tier and mode picks change the plan, not the set of radio buttons.
+// Keep the buttons attached so the current keyboard focus survives.
+function checkRadio(group, selected) {
+  for (const button of group.children) button.setAttribute("aria-checked", String(button === selected));
+}
+
 function renderTier() {
   const task = currentTask();
   const tier = currentTier(task);
   $("tiers").classList.toggle("hidden", task.tiers.length < 2);
-  radio($("tiers"), task.tiers, tier.id, (id) => {
+  radio($("tiers"), task.tiers, tier.id, (id, button) => {
     state.tiers[task.id] = id;
     persist();
-    renderRail();
+    checkRadio($("tiers"), button);
+    renderTierDetails(task);
+    renderFirstRun();
+    renderRoute();
   });
+  radio($("modes"), MODES, currentMode().id, (id, button) => {
+    state.mode = id;
+    persist();
+    checkRadio($("modes"), button);
+    $("mode-blurb").textContent = currentMode().blurb;
+    renderRoute();
+  });
+  renderTierDetails(task, tier);
+}
+
+function renderTierDetails(task, tier = currentTier(task)) {
   $("tier-blurb").textContent = tier.blurb;
   const ensembles = currentSteps(task).some((s) => s.models.length > 1);
   $("modes").classList.toggle("hidden", !ensembles);
   $("mode-blurb").classList.toggle("hidden", !ensembles);
-  radio($("modes"), MODES, currentMode().id, (id) => {
-    state.mode = id;
-    persist();
-    renderRail();
-  });
   $("mode-blurb").textContent = currentMode().blurb;
   const list = $("tier-models");
   list.replaceChildren();
