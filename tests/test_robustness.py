@@ -149,6 +149,25 @@ def test_one_process_downloads_a_file_while_the_other_waits(monkeypatch):
 
 
 @pytest.mark.prefetch
+def test_prefetch_skips_only_models_after_the_last_wanted_output(make_jobs, monkeypatch):
+    checked = []
+
+    def present(model, deep):
+        checked.append(model.id)
+        return []
+
+    monkeypatch.setattr(weights, "missing_files", present)
+    jobs = make_jobs()
+    spec = {"task": "vocals", "tier": "ultra", "lead_back": True}
+    jobs.prefetch({**spec, "stems": ["instrumental"]})
+    first, second = catalog.plan("vocals", "ultra", lead_back=True)
+    assert checked == list(first.models)
+    checked.clear()
+    jobs.prefetch({**spec, "stems": ["lead"]})
+    assert checked == [*first.models, *second.models]
+
+
+@pytest.mark.prefetch
 def test_the_next_job_prefetches_its_weights(make_jobs, tmp_path, monkeypatch):
     from conftest import wait_for
 

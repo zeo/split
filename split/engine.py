@@ -433,14 +433,15 @@ class Runner:
         work = job_dir / "work"
         shutil.rmtree(work, ignore_errors=True)
         work.mkdir(parents=True)
+        wanted = request["stems"]
         recipe = plan(
             request["task"],
             request["tier"],
             request.get("isolate", False),
             request.get("lead_back", False),
             request.get("mode", "balanced"),
+            wanted,
         )
-        wanted = request["stems"]
         fmt = request["format"]
         self.notes = []
 

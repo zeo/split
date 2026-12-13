@@ -758,7 +758,12 @@ MODES = {"balanced": "avg_wave", "clear": "uvr_min_spec", "deep": "uvr_max_spec"
 
 
 def plan(
-    task_id: str, tier_id: str, isolate: bool = False, lead_back: bool = False, mode: str = "balanced"
+    task_id: str,
+    tier_id: str,
+    isolate: bool = False,
+    lead_back: bool = False,
+    mode: str = "balanced",
+    stems: list[str] | None = None,
 ) -> tuple[Step, ...]:
     task = TASKS[task_id]
     steps = task.tier(tier_id).steps
@@ -770,6 +775,11 @@ def plan(
             *(replace(s, outputs={k: v for k, v in s.outputs.items() if v != "vocals"}) for s in steps),
             Step(karaoke, {"lead": "lead", "backing": "back"}, "vocals"),
         )
+    if stems:
+        # Instrumental alone needs no vocal cleanup or lead/back split. Trim only
+        # the end: earlier steps can provide inputs without exporting anything.
+        while len(steps) > 1 and not any(final in stems for final in steps[-1].outputs.values()):
+            steps = steps[:-1]
     return tuple(replace(s, algorithm=MODES[mode]) if len(s.models) > 1 else s for s in steps)
 
 

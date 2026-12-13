@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { StagedList, queueProgress, syncJobRows, updateTaskLabel } from "../../web/staging.js";
+import { StagedList, queueProgress, stepsForStems, syncJobRows, updateTaskLabel } from "../../web/staging.js";
 
 function fixture() {
   const children = new Set();
@@ -203,4 +203,15 @@ test("resuming uses a replacement snapshot, not completed, cancelled or removed 
   assert.equal(ui.state.snapshot.downloads.other.fraction, 0.523);
   ui.onProgress({ jobs: {}, downloads: { other: { fraction: 0.53 }, missing: { fraction: 1 } } });
   assert.deepEqual(ui.draws, [["b", 0.7], ["other", 52], ["b", 0.76], ["other", 53]]);
+});
+
+test("the model preview keeps prerequisites but omits an unused final vocal step", () => {
+  const isolate = { models: ["split"], outputs: ["instrumental"] };
+  const clean = { models: ["cleanup"], outputs: ["clean", "noise"] };
+  const steps = [isolate, clean];
+  assert.deepEqual(stepsForStems(steps, ["instrumental"]), [isolate]);
+  assert.deepEqual(stepsForStems(steps, ["clean"]), steps);
+  assert.deepEqual(stepsForStems(steps, ["instrumental", "noise"]), steps);
+  const drums = [{ models: ["band"], outputs: [] }, { models: ["kit"], outputs: ["kick"] }];
+  assert.deepEqual(stepsForStems(drums, ["kick"]), drums);
 });

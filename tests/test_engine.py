@@ -148,6 +148,24 @@ def test_ultra_blends_only_exports_and_later_inputs(monkeypatch, tmp_path, wante
 
 
 @needs_ffmpeg
+@pytest.mark.parametrize(
+    ("task", "options"), [("vocals", {"lead_back": True}), ("dereverb", {"isolate": True})]
+)
+def test_instrumental_only_stops_before_processing_the_vocals(monkeypatch, tmp_path, task, options):
+    runner = fake_runner(monkeypatch)
+    models = []
+    monkeypatch.setattr(runner, "_ensure_weights", lambda model, report: models.append(model.id))
+    source = song(tmp_path / "in.wav", seconds=0.1, rate=44100)
+    folder, result, events = separate(runner, tmp_path, source, task, "best", ["instrumental"], **options)
+    assert models == ["leap-xe-voc"]
+    assert result["outputs"] == {"instrumental": "instrumental.wav"}
+    assert events[-1]["detail"] == "Wrote instrumental"
+    original, _ = sf.read(folder / result["original"])
+    backing, _ = sf.read(folder / result["outputs"]["instrumental"])
+    np.testing.assert_allclose(backing, original / 2, atol=2e-7)
+
+
+@needs_ffmpeg
 def test_a_loud_original_is_trimmed_with_a_subset_of_stems(monkeypatch, tmp_path):
     runner = fake_runner(monkeypatch)
     source = song(tmp_path / "in.wav", amplitude=1.3, channels=2, subtype="FLOAT")
@@ -291,7 +309,7 @@ def test_residue_write_failure_does_not_publish_partial_stems(tmp_path, monkeypa
 @needs_ffmpeg
 @pytest.mark.parametrize(
     ("wanted", "isolate", "expected"),
-    [(["clean"], False, {"clean"}), (["noise"], True, {"noise"}), (["instrumental"], True, set())],
+    [(["clean"], False, [{"clean"}]), (["noise"], True, [{"noise"}]), (["instrumental"], True, [])],
 )
 def test_mild_only_writes_adjusted_stems_that_will_be_used(monkeypatch, tmp_path, wanted, isolate, expected):
     runner = fake_runner(monkeypatch)
@@ -307,7 +325,7 @@ def test_mild_only_writes_adjusted_stems_that_will_be_used(monkeypatch, tmp_path
 
     monkeypatch.setattr(engine, "keep_residue", watch)
     _, result, _ = separate(runner, tmp_path, source, "denoise", "mild", wanted, isolate=isolate)
-    assert written == [expected]
+    assert written == expected
     assert list(result["outputs"]) == wanted
 
 

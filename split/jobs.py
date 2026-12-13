@@ -506,6 +506,7 @@ class Jobs:
             record.get("isolate", False),
             record.get("lead_back", False),
             record.get("mode", "balanced"),
+            record.get("stems"),
         )
         for model_id in dict.fromkeys(m for step in steps for m in step.models):
             model = catalog.MODELS[model_id]

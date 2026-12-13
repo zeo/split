@@ -75,6 +75,16 @@ def test_lead_back_splits_the_isolated_vocal():
 
 
 @pytest.mark.parametrize("mode", list(catalog.MODES))
+def test_selected_outputs_trim_only_a_trailing_step(mode):
+    full = catalog.plan("vocals", "ultra", lead_back=True, mode=mode)
+    for wanted in (["lead"], ["back"], ["back", "instrumental"]):
+        assert catalog.plan("vocals", "ultra", lead_back=True, mode=mode, stems=wanted) == full
+    assert catalog.plan("vocals", "ultra", lead_back=True, mode=mode, stems=["instrumental"]) == full[:1]
+    # The first drum step has no final outputs, but the second step still needs it.
+    assert catalog.plan("drums", "best", stems=["kick"]) == catalog.plan("drums", "best")
+
+
+@pytest.mark.parametrize("mode", list(catalog.MODES))
 def test_modes_only_change_ensembled_steps(mode):
     for task in catalog.TASKS.values():
         for tier in task.tiers:

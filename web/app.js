@@ -1,7 +1,7 @@
 import { api, native, subscribe, whenNative } from "./api.js";
 import { drawWave, formatTime, playbackFrames, rulerRenderer, TimelineDrag } from "./lanes.js";
 import { Mixer } from "./mixer.js";
-import { StagedList, queueProgress, syncJobRows, updateTaskLabel } from "./staging.js";
+import { StagedList, queueProgress, stepsForStems, syncJobRows, updateTaskLabel } from "./staging.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -58,7 +58,8 @@ const stemChoices = (task = currentTask()) => {
 };
 const currentSteps = (task = currentTask()) => {
   const tier = currentTier(task);
-  return splitting(task) ? tier.split_steps : isolating(task) ? tier.isolated_steps : tier.steps;
+  const steps = splitting(task) ? tier.split_steps : isolating(task) ? tier.isolated_steps : tier.steps;
+  return steps.length > 1 ? stepsForStems(steps, chosenStems(task)) : steps;
 };
 const planModels = (task = currentTask()) => [...new Set(currentSteps(task).flatMap((s) => s.models))];
 const MODES = [
@@ -186,8 +187,13 @@ function renderStems() {
         input.checked = true;
         return;
       }
+      const before = currentSteps(task).length;
       state.stems[task.id] = next;
       persist();
+      if (currentSteps(task).length !== before) {
+        renderTier();
+        renderFirstRun();
+      }
       renderRoute();
     });
     const dot = document.createElement("span");
@@ -325,6 +331,7 @@ function renderRail() {
 $("isolate").addEventListener("change", (event) => {
   state.isolate[state.task] = event.target.checked;
   persist();
+  renderTier();
   renderStems();
   renderFirstRun();
   renderRoute();

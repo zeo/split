@@ -1,3 +1,10 @@
+// Match catalog.plan: keep every prerequisite up to the last selected output.
+export function stepsForStems(steps, stems) {
+  let end = steps.length;
+  while (end > 1 && stems.length && !steps[end - 1].outputs.some((stem) => stems.includes(stem))) end--;
+  return end === steps.length ? steps : steps.slice(0, end);
+}
+
 // Queue snapshots don't change the input list. Keep the existing buttons
 // (including keyboard focus) and only touch the rows that actually change.
 export class StagedList {
