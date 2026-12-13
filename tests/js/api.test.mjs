@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 globalThis.document = { querySelector: () => ({ content: "test-token" }) };
-const { api, waveform } = await import("../../web/api.js");
+const { api, exportSession, waveform } = await import("../../web/api.js");
 delete globalThis.document;
 
 test("closing a preview drops pending peaks, including late headers and already reading bodies", async (t) => {
@@ -50,4 +50,57 @@ test("a missing waveform warns without breaking siblings, normal GETs or canvas 
   assert.equal(warn.mock.calls[0].arguments[1].message, "No waveform");
   assert.equal(await api.get("catalog"), "catalog");
   await assert.rejects(waveform("present", signal, () => { throw new Error("canvas"); }), /canvas/);
+});
+
+function picker(t) {
+  const folder = Promise.withResolvers();
+  const copy = Promise.withResolvers();
+  const requested = Promise.withResolvers();
+  const post = t.mock.method(api, "post", () => { requested.resolve(); return copy.promise; });
+  const state = { session: { id: "song" } };
+  const saved = t.mock.fn();
+  globalThis.window = { pywebview: { api: { pick_folder: () => folder.promise } } };
+  t.after(() => { delete globalThis.window; });
+  const result = exportSession(state, saved);
+  return { folder, copy, post, state, saved, result, submitted: requested.promise };
+}
+
+test("single-session export uses the chosen folder and reports its own files", async (t) => {
+  const { folder, copy, post, saved, result } = picker(t);
+  folder.resolve("chosen");
+  copy.resolve({ files: ["lead", "back"] });
+  await result;
+  assert.deepEqual(post.mock.calls.map((c) => c.arguments), [["/api/jobs/song/export", { folder: "chosen" }]]);
+  assert.deepEqual(saved.mock.calls.map((c) => c.arguments), [[2, "chosen"]]);
+});
+
+test("switching songs while choosing a folder cannot export the new song", async (t) => {
+  const { folder, post, state, saved, result } = picker(t);
+  state.session = { id: "other" };
+  folder.resolve("chosen");
+  await result;
+  assert.equal(post.mock.callCount(), 0);
+  assert.equal(saved.mock.callCount(), 0);
+});
+
+test("late export completion leaves a reopened session alone, even for the same song", async (t) => {
+  const { folder, copy, post, state, saved, result, submitted } = picker(t);
+  folder.resolve("chosen");
+  await submitted;
+  assert.equal(post.mock.callCount(), 1);
+  state.session = { id: "song" };
+  copy.resolve({ files: ["lead"] });
+  await result;
+  assert.equal(saved.mock.callCount(), 0);
+});
+
+test("closing the preview during a copy does not hide a failed export", async (t) => {
+  const { folder, copy, state, saved, result, submitted } = picker(t);
+  folder.resolve("chosen");
+  await submitted;
+  state.session = null;
+  const failure = new Error("disk full");
+  copy.reject(failure);
+  await assert.rejects(result, (error) => error === failure);
+  assert.equal(saved.mock.callCount(), 0);
 });

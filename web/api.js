@@ -58,6 +58,18 @@ export function native() {
   return window.pywebview?.api ?? null;
 }
 
+// A folder picker can outlive its preview. Never export the replacement song
+// or put an earlier copy's confirmation on a freshly opened session.
+export async function exportSession(state, saved) {
+  const bridge = native();
+  const { session } = state;
+  if (!bridge || !session) return;
+  const folder = await bridge.pick_folder();
+  if (!folder || state.session !== session) return;
+  const { files } = await api.post(`/api/jobs/${session.id}/export`, { folder });
+  if (state.session === session) saved(files.length, folder);
+}
+
 export function whenNative(callback) {
   if (native()) callback(native());
   else window.addEventListener("pywebviewready", () => callback(native()), { once: true });

@@ -1,4 +1,4 @@
-import { api, native, subscribe, waveform, whenNative } from "./api.js";
+import { api, exportSession, native, subscribe, waveform, whenNative } from "./api.js";
 import { drawWave, formatTime, observeLanes, playbackFrames, rulerRenderer, TimelineDrag } from "./lanes.js";
 import { Mixer } from "./mixer.js";
 import { StagedList, queueProgress, stepsForStems, syncJobRows, updateTaskLabel } from "./staging.js";
@@ -938,17 +938,10 @@ $("mixdown").addEventListener("click", () => {
 $("reveal").addEventListener("click", () => {
   if (state.session) api.post(`/api/jobs/${state.session.id}/reveal`).catch(failed);
 });
-$("export").addEventListener("click", async () => {
-  const bridge = native();
-  if (!bridge || !state.session) return;
-  const folder = await bridge.pick_folder();
-  if (!folder) return;
-  try {
-    const { files } = await api.post(`/api/jobs/${state.session.id}/export`, { folder });
-    $("session-meta").textContent = `Saved ${files.length} files to ${folder}`;
-  } catch (error) {
-    alert(error.message);
-  }
+$("export").addEventListener("click", () => {
+  exportSession(state, (count, folder) => {
+    $("session-meta").textContent = `Saved ${count} files to ${folder}`;
+  }).catch(failed);
 });
 
 /* models sheet */
