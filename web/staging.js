@@ -70,6 +70,46 @@ export class StagedList {
   }
 }
 
+// The dock and detail buttons share a single pending retry per row. Keep
+// keyboard focus on the active button and guard both activation paths here.
+export function queueRetries(state, rows, detail, post, render) {
+  let following = null;
+  const pending = (button) => button?.getAttribute("aria-disabled") === "true";
+
+  function selectJob(id) {
+    following = null;
+    state.selected = id;
+  }
+
+  function showRetry(id) {
+    const disabled = pending(rows.get(id)?.retry);
+    if (pending(detail) === disabled) return;
+    if (disabled) detail.setAttribute("aria-disabled", "true");
+    else detail.removeAttribute("aria-disabled");
+  }
+
+  async function retryJob(id, button = rows.get(id)?.retry) {
+    if (!button || rows.get(id)?.retry !== button || pending(button)) return;
+    following = button;
+    button.setAttribute("aria-disabled", "true");
+    if (state.selected === id) showRetry(id);
+    try {
+      const job = await post(id);
+      // A newer selection or a replacement row owns the view now.
+      if (following === button && rows.get(id)?.retry === button) {
+        selectJob(job.id);
+        render();
+      }
+    } finally {
+      if (following === button) following = null;
+      button.removeAttribute("aria-disabled");
+      showRetry(state.selected);
+    }
+  }
+
+  return { selectJob, showRetry, retryJob };
+}
+
 // Progress updates mutate jobs in place. Keep only the fields used by taskLine;
 // a catalog refresh can also rename a task or tier.
 export function updateTaskLabel(entry, job, tasks, taskLine) {

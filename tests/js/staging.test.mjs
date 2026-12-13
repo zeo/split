@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { StagedList, queueProgress, stepsForStems, syncJobRows, syncModelRows, updateTaskLabel } from "../../web/staging.js";
+import { StagedList, queueProgress, queueRetries, stepsForStems, syncJobRows, syncModelRows, updateTaskLabel } from "../../web/staging.js";
 
 function fixture() {
   const children = new Set();
@@ -232,4 +232,90 @@ test("queue snapshots preserve model buttons and replace only changed controls",
   assert.deepEqual(calls, [
     ["active", 52], "clear failed", "failed", "clear added", "added", "clear removed", "removed", "clear done", "done",
   ]);
+});
+
+function retryFixture() {
+  const button = () => ({
+    getAttribute(key) { return this[key]; },
+    setAttribute(key, value) { this[key] = value; },
+    removeAttribute(key) { delete this[key]; },
+  });
+  const a = button(), b = button(), detail = button();
+  const state = { selected: "a" };
+  const rows = new Map([["a", { retry: a }], ["b", { retry: b }]]);
+  const calls = [], rendered = [];
+  const post = (id) => {
+    const request = Promise.withResolvers();
+    calls.push({ id, ...request });
+    return request.promise;
+  };
+  const retry = queueRetries(state, rows, detail, post, () => rendered.push(state.selected));
+  return { ...retry, state, rows, a, b, detail, calls, rendered, button };
+}
+
+test("retry uses one request across both controls and releases them on failure or success", async () => {
+  const { retryJob, calls, a, detail, rendered } = retryFixture();
+  const first = retryJob("a", a);
+  await retryJob("a");
+  assert.equal(calls.length, 1);
+  assert.equal(a["aria-disabled"], "true");
+  assert.equal(detail["aria-disabled"], "true");
+  const error = new Error("failed to copy");
+  calls[0].reject(error);
+  await assert.rejects(first, (e) => e === error);
+  assert.equal(a["aria-disabled"], undefined);
+  assert.equal(detail["aria-disabled"], undefined);
+  const second = retryJob("a");
+  await retryJob("a", a);
+  calls[1].resolve({ id: "next" });
+  await second;
+  assert.equal(a["aria-disabled"], undefined);
+  assert.equal(detail["aria-disabled"], undefined);
+  assert.deepEqual(rendered, ["next"]);
+  const third = retryJob("a", a);
+  calls[2].resolve({ id: "another" });
+  await third;
+  assert.deepEqual(rendered, ["next", "another"]);
+});
+
+test("independent retries cannot steal a later selection or enable its button", async () => {
+  const { retryJob, selectJob, showRetry, state, calls, a, b, detail, rendered } = retryFixture();
+  const first = retryJob("a");
+  selectJob("b");
+  showRetry("b");
+  assert.equal(detail["aria-disabled"], undefined);
+  const second = retryJob("b");
+  assert.deepEqual(calls.map((call) => call.id), ["a", "b"]);
+  calls[0].resolve({ id: "next-a" });
+  await first;
+  assert.equal(a["aria-disabled"], undefined);
+  assert.equal(detail["aria-disabled"], "true");
+  assert.equal(b["aria-disabled"], "true");
+  selectJob("a");
+  selectJob("b");
+  calls[1].resolve({ id: "next-b" });
+  await second;
+  assert.equal(state.selected, "b");
+  assert.equal(detail["aria-disabled"], undefined);
+  assert.deepEqual(rendered, []);
+});
+
+test("a removed row's late retry cannot affect a new row with the same id", async () => {
+  const { retryJob, calls, rows, button, a, detail, rendered } = retryFixture();
+  const old = retryJob("a");
+  rows.delete("a");
+  await retryJob("a", a);
+  const replacement = button();
+  rows.set("a", { retry: replacement });
+  await retryJob("a", a);
+  const next = retryJob("a");
+  assert.equal(calls.length, 2);
+  calls[0].resolve({ id: "stale" });
+  await old;
+  assert.equal(replacement["aria-disabled"], "true");
+  assert.equal(detail["aria-disabled"], "true");
+  assert.deepEqual(rendered, []);
+  calls[1].resolve({ id: "fresh" });
+  await next;
+  assert.deepEqual(rendered, ["fresh"]);
 });

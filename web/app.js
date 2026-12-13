@@ -1,7 +1,7 @@
 import { api, catalogUpdates, exportSession, native, subscribe, takeOffer, waveform, whenNative } from "./api.js";
 import { drawWave, formatTime, observeLanes, playbackFrames, rulerRenderer, TimelineDrag } from "./lanes.js";
 import { Mixer } from "./mixer.js";
-import { StagedList, downloading, queueProgress, stepsForStems, syncJobRows, syncModelRows, updateTaskLabel } from "./staging.js";
+import { StagedList, downloading, queueProgress, queueRetries, stepsForStems, syncJobRows, syncModelRows, updateTaskLabel } from "./staging.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -372,7 +372,7 @@ const staged = new StagedList($("staged-list"), $("staged-title"), renderStage);
 
 function stage(items) {
   staged.add(items);
-  state.selected = null;
+  selectJob(null);
   notice("");
   renderStage();
 }
@@ -393,7 +393,7 @@ async function stageScanned(paths) {
     if (found.length) stagePaths(found);
     else notice("No audio or video files in there.");
   } catch (error) {
-    state.selected = null;
+    selectJob(null);
     renderStage();
     notice(error.message);
   }
@@ -425,7 +425,7 @@ async function separate() {
       created.push(...(await api.post("/api/jobs", form)).jobs);
       staged.remove(files);
     }
-    state.selected = created[0]?.id ?? null;
+    selectJob(created[0]?.id ?? null);
   } catch (error) {
     notice(error.message);
   } finally {
@@ -442,15 +442,27 @@ function jobStatusText(job) {
   return STATUS_TEXT[job.status] ?? job.status;
 }
 
-function jobActions({ id, status }) {
+function jobActions({ id, status }, entry) {
   const actions = [];
-  if (status === "queued" || status === "running") actions.push(["Cancel", () => api.post(`/api/jobs/${id}/cancel`)]);
-  if (status === "error" || status === "cancelled") actions.push(["Retry", async () => { state.selected = (await api.post(`/api/jobs/${id}/retry`)).id; }]);
+  const add = (label, run) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      run(button).catch(failed);
+    });
+    actions.push(button);
+    return button;
+  };
+  entry.retry = null;
+  if (status === "queued" || status === "running") add("Cancel", () => api.post(`/api/jobs/${id}/cancel`));
+  if (status === "error" || status === "cancelled") entry.retry = add("Retry", (button) => retryJob(id, button));
   if (status !== "queued" && status !== "running") {
-    actions.push(["Remove", async () => {
-      if (state.selected === id) state.selected = null;
+    add("Remove", async () => {
+      if (state.selected === id) selectJob(null);
       await api.remove(`/api/jobs/${id}`);
-    }]);
+    });
   }
   return actions;
 }
@@ -465,6 +477,9 @@ function taskLine(job) {
 
 // rows persist by job id so a click that lands mid-update still reaches its button
 const jobRows = new Map();
+const { selectJob, showRetry, retryJob } = queueRetries(
+  state, jobRows, $("progress-retry"), (id) => api.post(`/api/jobs/${id}/retry`), renderStage,
+);
 
 function jobRow(id) {
   const row = document.createElement("li");
@@ -488,7 +503,7 @@ function jobRow(id) {
   actions.className = "job-actions";
   row.append(dot, name, task, status, actions);
   const pick = () => {
-    state.selected = id;
+    selectJob(id);
     renderStage();
   };
   row.addEventListener("click", pick);
@@ -524,16 +539,7 @@ function fillJobRow(entry, job) {
   entry.status = job.status;
   entry.row.dataset.status = job.status;
   entry.bar.classList.toggle("hidden", job.status !== "running");
-  entry.actions.replaceChildren(...jobActions(job).map(([label, run]) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = label;
-    button.addEventListener("click", (event) => {
-      event.stopPropagation();
-      run().catch(failed);
-    });
-    return button;
-  }));
+  entry.actions.replaceChildren(...jobActions(job, entry));
 }
 
 function renderJobs() {
@@ -590,6 +596,8 @@ function renderProgress(job) {
   setText($("progress-detail"), detail);
   setText($("progress-error"), job.error ?? "");
   setText($("progress-clock"), progressClock(job));
+  // Two failed jobs can share a status but only one may be retrying.
+  if (progressStatus !== job.status || job.status === "error" || job.status === "cancelled") showRetry(job.id);
   // These controls depend on status alone, not the moving numbers.
   if (progressStatus === job.status) return;
   progressStatus = job.status;
@@ -651,11 +659,7 @@ const { updateProgressTimer, onProgress } = queueProgress(document, state, {
 });
 
 $("progress-cancel").addEventListener("click", () => api.post(`/api/jobs/${state.selected}/cancel`).catch(failed));
-const retrySelected = async () => {
-  state.selected = (await api.post(`/api/jobs/${state.selected}/retry`)).id;
-  renderStage();
-};
-$("progress-retry").addEventListener("click", () => retrySelected().catch(failed));
+$("progress-retry").addEventListener("click", () => retryJob(state.selected).catch(failed));
 
 /* session: lanes + transport */
 
@@ -1367,7 +1371,7 @@ function onSnapshot(snapshot) {
   if (takeOffer(state, snapshot.opened.seq)) {
     if (snapshot.opened.paths.length) stagePaths(snapshot.opened.paths);
     if (snapshot.opened.error) {
-      state.selected = null;
+      selectJob(null);
       notice(snapshot.opened.error);
     }
   }
@@ -1379,7 +1383,7 @@ function onSnapshot(snapshot) {
   state.finishedJobs = new Set(done);
   if (settled || jobDone) refreshCatalog().catch((error) => console.warn("Could not refresh model status", error));
   if ($("models-sheet").open) syncModelRows(modelSides, before, snapshot.downloads, fillModelSide, paintDownload);
-  if (state.selected && !jobById(state.selected)) state.selected = null;
+  if (state.selected && !jobById(state.selected)) selectJob(null);
   renderStage();
 }
 
