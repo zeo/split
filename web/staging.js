@@ -116,6 +116,28 @@ export function queueRetries(state, rows, detail, post, render) {
   return { selectJob, beginFollow, showRetry, retryJob };
 }
 
+// Keep two handlers on the dock instead of one on each button and two on
+// every row. Detached or replaced rows cannot route actions to a reused ID.
+export function bindJobRows(list, rows, pick, act) {
+  const jobId = Symbol("jobId");
+  list.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    const id = event.target[jobId];
+    if (rows.get(id)?.row === event.target) pick(id);
+  });
+  list.addEventListener("click", (event) => {
+    const row = event.target.closest("li");
+    const id = row?.[jobId];
+    const entry = rows.get(id);
+    if (!entry || entry.row !== row) return;
+    const button = event.target.closest("button");
+    if (!button) return pick(id);
+    event.stopPropagation();
+    if (button.parentElement === entry.actions) act(id, entry, button);
+  });
+  return (row, id) => { row[jobId] = id; };
+}
+
 // Progress updates mutate jobs in place. Keep only the fields used by taskLine;
 // a catalog refresh can also rename a task or tier.
 export function updateTaskLabel(entry, job, tasks, taskLine) {

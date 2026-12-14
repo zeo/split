@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { StagedList, queueProgress, queueRetries, stepsForStems, syncJobRows, syncModelRows, updateTaskLabel } from "../../web/staging.js";
+import { StagedList, bindJobRows, queueProgress, queueRetries, stepsForStems, syncJobRows, syncModelRows, updateTaskLabel } from "../../web/staging.js";
 
 function fixture() {
   const children = new Set();
@@ -70,6 +70,48 @@ test("finishing an old batch leaves new entries, including a re-added file, in p
   assert.equal(staged.items()[0], again);
   assert.equal(title.textContent, "2 files ready");
   assert.deepEqual(actions, []);
+});
+
+test("the queue routes row clicks, Enter and nested button clicks through two dock listeners", () => {
+  const handlers = {}, rows = new Map(), picks = [], actions = [];
+  const list = {
+    addEventListener(type, fn) {
+      assert.equal(handlers[type], undefined);
+      handlers[type] = fn;
+    },
+  };
+  const register = bindJobRows(list, rows, (id) => picks.push(id),
+    (id, entry, button) => actions.push([id, entry, button]));
+  function add(id) {
+    const row = { closest: (tag) => tag === "li" ? row : null };
+    const entry = { row, actions: {} };
+    register(row, id);
+    rows.set(id, entry);
+    return entry;
+  }
+  const first = add("a"), second = add("b");
+  const button = { parentElement: second.actions };
+  const icon = { closest: (tag) => tag === "button" ? button : second.row };
+  let stopped = 0;
+  handlers.click({ target: { closest: (tag) => first.row.closest(tag) } });
+  handlers.keydown({ target: first.row, key: " " });
+  handlers.keydown({ target: button, key: "Enter" });
+  handlers.keydown({ target: second.row, key: "Enter" });
+  handlers.click({ target: icon, stopPropagation() { stopped++; } });
+  assert.deepEqual(picks, ["a", "b"]);
+  assert.deepEqual(actions, [["b", second, button]]);
+  assert.equal(stopped, 1);
+
+  // A stale event must not act on a replacement with the same ID.
+  rows.delete("a");
+  handlers.keydown({ target: first.row, key: "Enter" });
+  const replacement = add("b");
+  handlers.click({ target: icon });
+  handlers.keydown({ target: second.row, key: "Enter" });
+  handlers.click({ target: replacement.row });
+  assert.deepEqual(picks, ["a", "b", "b"]);
+  assert.equal(actions.length, 1);
+  assert.deepEqual(Object.keys(handlers).sort(), ["click", "keydown"]);
 });
 
 test("queue updates leave rows attached, evict deleted IDs and preserve surviving controls", () => {

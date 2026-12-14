@@ -1,7 +1,7 @@
 import { api, catalogUpdates, exportSession, native, subscribe, takeOffer, waveform, whenNative } from "./api.js";
 import { drawWave, formatTime, observeLanes, playbackFrames, rulerRenderer, TimelineDrag } from "./lanes.js";
 import { Mixer } from "./mixer.js";
-import { StagedList, downloading, queueProgress, queueRetries, stepsForStems, syncJobRows, syncModelRows, updateTaskLabel } from "./staging.js";
+import { StagedList, bindJobRows, downloading, queueProgress, queueRetries, stepsForStems, syncJobRows, syncModelRows, updateTaskLabel } from "./staging.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -443,29 +443,20 @@ function jobStatusText(job) {
   return STATUS_TEXT[job.status] ?? job.status;
 }
 
-function jobActions({ id, status }, entry) {
-  const actions = [];
-  const add = (label, run) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = label;
-    button.addEventListener("click", (event) => {
-      event.stopPropagation();
-      run(button).catch(failed);
-    });
-    actions.push(button);
-    return button;
-  };
-  entry.retry = null;
-  if (status === "queued" || status === "running") add("Cancel", () => api.post(`/api/jobs/${id}/cancel`));
-  if (status === "error" || status === "cancelled") entry.retry = add("Retry", (button) => retryJob(id, button));
-  if (status !== "queued" && status !== "running") {
-    add("Remove", async () => {
-      if (state.selected === id) selectJob(null);
-      await api.remove(`/api/jobs/${id}`);
-    });
-  }
-  return actions;
+function jobButton(label) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = label;
+  return button;
+}
+
+function jobActions({ status }, entry) {
+  const active = status === "queued" || status === "running";
+  entry.cancel = active ? jobButton("Cancel") : null;
+  entry.remove = active ? null : jobButton("Remove");
+  entry.retry = status === "error" || status === "cancelled" ? jobButton("Retry") : null;
+  if (entry.cancel) return [entry.cancel];
+  return entry.retry ? [entry.retry, entry.remove] : [entry.remove];
 }
 
 function taskLine(job) {
@@ -481,6 +472,20 @@ const jobRows = new Map();
 const { selectJob, beginFollow, showRetry, retryJob } = queueRetries(
   state, jobRows, $("progress-retry"), (id) => api.post(`/api/jobs/${id}/retry`), renderStage,
 );
+
+const registerRow = bindJobRows($("jobs"), jobRows, (id) => {
+  selectJob(id);
+  renderStage();
+}, (id, entry, button) => {
+  if (button === entry.retry) retryJob(id, button).catch(failed);
+  else if (button === entry.cancel) api.post(`/api/jobs/${id}/cancel`).catch(failed);
+  else if (button === entry.remove) removeJob(id).catch(failed);
+});
+
+async function removeJob(id) {
+  if (state.selected === id) selectJob(null);
+  await api.remove(`/api/jobs/${id}`);
+}
 
 function jobRow(id) {
   const row = document.createElement("li");
@@ -503,14 +508,7 @@ function jobRow(id) {
   const actions = document.createElement("span");
   actions.className = "job-actions";
   row.append(dot, name, task, status, actions);
-  const pick = () => {
-    selectJob(id);
-    renderStage();
-  };
-  row.addEventListener("click", pick);
-  row.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && event.target === row) pick();
-  });
+  registerRow(row, id);
   return { row, name, task, bar, text, actions, status: null, selected: null, label: null, percent: null, message: null };
 }
 
