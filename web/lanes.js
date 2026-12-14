@@ -187,6 +187,15 @@ export function observeLanes(lanes, renderRuler, stack) {
   };
 }
 
+// Removing a lane alone can leave both high-DPI bitmaps alive until GC.
+// Drop their backing stores as soon as the session closes.
+export function removeLanes(lanes) {
+  for (const { dim, lit, node } of lanes) {
+    dim.width = lit.width = 0;
+    node.remove();
+  }
+}
+
 // Percentage positions stay valid until the duration or tick spacing changes.
 export function rulerRenderer(ticks) {
   let lastDuration, lastStep;

@@ -1,5 +1,5 @@
 import { api, catalogUpdates, exportSession, native, subscribe, takeOffer, waveform, whenNative } from "./api.js";
-import { drawWave, formatTime, observeLanes, playbackFrames, rulerRenderer, TimelineDrag } from "./lanes.js";
+import { drawWave, formatTime, observeLanes, playbackFrames, removeLanes, rulerRenderer, TimelineDrag } from "./lanes.js";
 import { Mixer } from "./mixer.js";
 import { StagedList, bindJobRows, downloading, queueProgress, queueRetries, stepsForStems, syncJobRows, syncModelRows, updateJobBar, updateTaskLabel } from "./staging.js";
 
@@ -660,7 +660,7 @@ function closeSession() {
   mixer.dispose();
   state.session.waveforms.abort();
   state.session.stopObserving?.();
-  $("lanes").querySelectorAll(".lane").forEach((n) => n.remove());
+  removeLanes(state.session.lanes);
   // The old head can reach beyond the next song's right edge and force a scrollbar.
   $("playhead").style.transform = "";
   $("playhead").style.height = "";

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { drawWave, formatTime, observeLanes, rulerRenderer, rulerTicks, TimelineDrag } from "../../web/lanes.js";
+import { drawWave, formatTime, observeLanes, removeLanes, rulerRenderer, rulerTicks, TimelineDrag } from "../../web/lanes.js";
 
 test("times read as minutes and seconds", () => {
   assert.equal(formatTime(0), "0:00");
@@ -157,6 +157,18 @@ function waveCanvas(width = 2, height = 10, dim = "0.5") {
 
 globalThis.window = { devicePixelRatio: 1.5 };
 globalThis.getComputedStyle = (canvas) => ({ getPropertyValue: () => canvas.dim });
+
+test("closing a session releases both waveform bitmaps before detaching each lane", () => {
+  const removed = [];
+  const lanes = ["vocals", "bass"].map((stem) => {
+    const dim = waveCanvas(), lit = waveCanvas();
+    drawWave(dim, { peak: [1], rms: [0.5] }, "#abc", 0.32, lit);
+    assert.ok(dim.width && lit.width);
+    return { dim, lit, node: { remove() { removed.push([stem, dim.width, lit.width]); } } };
+  });
+  removeLanes(lanes);
+  assert.deepEqual(removed, [["vocals", 0, 0], ["bass", 0, 0]]);
+});
 
 test("played and dim waveforms share geometry, not contrast or canvas state", () => {
   const dim = waveCanvas();
