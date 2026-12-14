@@ -1,40 +1,33 @@
-// Appended only to the fixture's temporary copy of app.js, after boot.
-// Weak references observe collection without forcing it or keeping audio alive.
+// Appended to the fixture's temporary copy of app.js, after boot. Observe
+// the production cleanup without forcing collection or keeping samples alive.
 {
   const disposed = [];
-  const contexts = new Set();
+  const contexts = [];
   const dispose = mixer.dispose.bind(mixer);
   let detachedBytes = 0;
-  let closed = 0;
 
   mixer.dispose = () => {
-    const buffers = [...mixer.channels.values()].map((channel) => channel.buffer).filter(Boolean);
-    dispose();
-    if (!buffers.length) return;
-    for (const buffer of buffers) disposed.push(new WeakRef(buffer));
-    const context = mixer.context;
-    if (![...contexts].some((ref) => ref.deref() === context)) contexts.add(new WeakRef(context));
-    if (!testCleanup) return;
-
-    // Fixed experimental arm: only after disposal and only on this offline fixture.
-    for (const buffer of buffers) {
+    const samples = [];
+    for (const { buffer } of mixer.channels.values()) {
+      if (!buffer) continue;
+      disposed.push(new WeakRef(buffer));
       for (let i = 0; i < buffer.numberOfChannels; i++) {
-        const samples = buffer.getChannelData(i).buffer;
-        const size = samples.byteLength;
-        samples.transfer(0);
-        detachedBytes += size;
+        const data = buffer.getChannelData(i).buffer;
+        samples.push({ data, size: data.byteLength });
       }
     }
-    mixer.master = null;
-    mixer.context = null;
-    context.close().then(() => closed++);
+    if (samples.length) contexts.push(new WeakRef(mixer.context));
+    dispose();
+    for (const { data, size } of samples) {
+      if (data.byteLength) throw new Error("Unplayed test samples were not released");
+      detachedBytes += size;
+    }
   };
 
   window.previewStats = () => ({
     disposed: disposed.length,
     live: disposed.filter((ref) => ref.deref()).length,
-    contexts: [...contexts].map((ref) => ref.deref()?.state ?? "collected"),
+    contexts: contexts.map((ref) => ref.deref()?.state ?? "collected"),
     detachedBytes,
-    closed,
   });
 }

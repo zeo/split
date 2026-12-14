@@ -115,7 +115,7 @@ def exercise(window, supervisor, tone, record):
     for _ in range(3):
         reopen()
         close_preview()
-    # Observe the burst before and after the same quiescent interval in both arms.
+    # Observe the burst before and after the full quiescent interval.
     from split.jobs import IDLE_WORKER_SECONDS
 
     deadline = time.monotonic() + IDLE_WORKER_SECONDS
@@ -125,18 +125,18 @@ def exercise(window, supervisor, tone, record):
     reopen()
 
 
-def desktop_run(pipe, home, cleanup):
+def desktop_run(pipe, home):
     os.environ.update(SPLIT_HOME=str(home), SPLIT_DEVICE="cpu", SPLIT_WINDOW="visible")
     import webview
 
     from split import desktop, paths, server
     from split.jobs import Jobs, Supervisor
 
-    # Each arm serves an instrumented copy, never editing the checkout or shipping UI.
+    # Serve an instrumented copy without editing the checkout or shipping UI.
     ui = shutil.copytree(paths.web_dir(), home / "ui")
     probe = (HERE / "lifecycle.js").read_text(encoding="utf-8")
     with (ui / "app.js").open("a", encoding="utf-8") as script:
-        script.write(f"\nconst testCleanup = {str(cleanup).lower()};\n{probe}\n")
+        script.write(f"\n{probe}\n")
     paths.web_dir = lambda: ui
     tone = home / "fixture.wav"
     subprocess.run(
@@ -166,10 +166,10 @@ def desktop_run(pipe, home, cleanup):
                 stats = window.evaluate_js("window.previewStats()")
                 print(f"{phase} preview lifecycle: {stats}", flush=True)
                 expected = 1 if phase == "closed" else 4
-                if stats["disposed"] != 7 * expected or stats["closed"] != (expected if cleanup else 0):
+                if stats["disposed"] != 7 * expected or len(stats["contexts"]) != expected:
                     raise RuntimeError("Unexpected number of discarded buffers or contexts")
-                if bool(stats["detachedBytes"]) != cleanup:
-                    raise RuntimeError("Wrong audio cleanup arm")
+                if not stats["detachedBytes"] or set(stats["contexts"]) - {"closed", "collected"}:
+                    raise RuntimeError("Preview storage or audio context not released")
 
         try:
             exercise(window, supervisor, tone, record)
@@ -185,13 +185,13 @@ def desktop_run(pipe, home, cleanup):
     pipe.send(None)
 
 
-def run(cleanup):
+def main():
     if sys.platform != "win32":
         raise RuntimeError("Requires a real Windows desktop")
     with TemporaryDirectory(prefix="split-idle-", ignore_cleanup_errors=True) as temp:
         ctx = multiprocessing.get_context("spawn")
         reader, writer = ctx.Pipe()
-        app = ctx.Process(target=desktop_run, args=(writer, Path(temp), cleanup))
+        app = ctx.Process(target=desktop_run, args=(writer, Path(temp)))
         app.start()
         writer.close()
         try:
@@ -228,6 +228,4 @@ def run(cleanup):
 
 
 if __name__ == "__main__":
-    for cleanup in (False, True):
-        print("ARM:", "release" if cleanup else "control", flush=True)
-        run(cleanup)
+    main()

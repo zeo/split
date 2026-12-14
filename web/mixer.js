@@ -12,6 +12,28 @@ export function wrap(elapsed, loop) {
   return loop.start + ((elapsed - loop.start) % (loop.end - loop.start));
 }
 
+// Browsers can keep a discarded AudioBuffer alive for minutes. Detach only
+// private, unplayed samples: reading channels after a source has acquired
+// them can make the browser copy the whole track just to discard it.
+function discardSamples(buffer) {
+  if (typeof ArrayBuffer.prototype.transfer !== "function") return;
+  try {
+    for (let i = 0; i < buffer.numberOfChannels; i++) {
+      buffer.getChannelData(i).buffer.transfer(0);
+    }
+  } catch {
+    // Non-transferable backing stores fall back to normal collection.
+  }
+}
+
+async function closeContext(context) {
+  try {
+    await context.close();
+  } catch {
+    // The browser may already have torn down this context.
+  }
+}
+
 export class Mixer {
   constructor({ onEnded, onPositionChange, onPlayError } = {}) {
     this.onPlayError = onPlayError;
@@ -25,6 +47,7 @@ export class Mixer {
     this.playing = false;
     this.starting = null;
     this.mode = "buffer";
+    this.samplesUsed = false;
     this.generation = 0;
     this.audioRequests = null;
     this.region = null;
@@ -174,6 +197,7 @@ export class Mixer {
           for (const channel of this.channels.values()) channel.element.currentTime = this.offset;
         }
       } else {
+        this.samplesUsed = true;
         const when = context.currentTime + 0.04;
         for (const channel of this.channels.values()) {
           const source = context.createBufferSource();
@@ -305,12 +329,26 @@ export class Mixer {
     this.audioRequests?.abort();
     this.audioRequests = null;
     this.halt();
+    let discarded = false;
     for (const channel of this.channels.values()) {
+      if (channel.buffer && !this.samplesUsed) {
+        discardSamples(channel.buffer);
+        discarded = true;
+      }
+      channel.buffer = null;
       channel.gain.disconnect();
       channel.analyser.disconnect();
       if (channel.element) channel.element.src = "";
     }
     this.channels.clear();
+    this.samplesUsed = false;
+    if (discarded && this.context?.close) {
+      // Drop the abandoned graph synchronously. A late close must never
+      // clear a replacement preview or prevent it from opening.
+      const context = this.context;
+      this.context = this.master = null;
+      closeContext(context);
+    }
     this.offset = 0;
     this.region = null;
     this.looping = false;

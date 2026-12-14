@@ -15,7 +15,7 @@ concurrency:
 jobs:
   measure:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -37,6 +37,6 @@ jobs:
           enable-cache: true
       - run: choco install ffmpeg -y --no-progress
       - run: uv sync --locked --extra desktop
-      - name: Compare preview disposal on fresh source desktops (control, release)
-        timeout-minutes: 21
+      - name: Check source desktop idle memory and repeated preview disposal
+        timeout-minutes: 12
         run: .\.venv\Scripts\python.exe tests\idle\measure.py
