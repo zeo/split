@@ -26,6 +26,7 @@ export class Mixer {
     this.starting = null;
     this.mode = "buffer";
     this.generation = 0;
+    this.audioRequests = null;
     this.region = null;
     this.looping = false;
     // the stem a/b compares against; while on, it is the only thing heard
@@ -84,6 +85,10 @@ export class Mixer {
       gain.connect(analyser).connect(this.master);
       this.channels.set(stem, { gain, analyser, db: 0, solo: false, mute: false, buffer: null, source: null, element: null, scratch: new Float32Array(1024) });
     }
+    // A generation check skips stale decodes, but cannot stop an arrayBuffer()
+    // already reading a large stem. Cancel those reads together with queued fetches.
+    const requests = this.mode === "buffer" ? new AbortController() : null;
+    this.audioRequests = requests;
     const loading = stems.map(async ({ stem, url }) => {
       const channel = this.channels.get(stem);
       if (this.mode === "media") {
@@ -93,7 +98,7 @@ export class Mixer {
         context.createMediaElementSource(element).connect(channel.gain);
         channel.element = element;
       } else {
-        const response = await fetch(url);
+        const response = await fetch(url, { signal: requests.signal });
         if (!response.ok) throw new Error(`the ${stem} track answered ${response.status}`);
         // The user may have switched songs while this lane was still waiting for headers.
         if (generation !== this.generation) {
@@ -115,14 +120,18 @@ export class Mixer {
     try {
       await Promise.all(loading);
     } catch (error) {
+      if (requests?.signal.aborted && error?.name === "AbortError") return false;
       // A partial preview cannot play. Keep the faders usable, but release
       // decoded audio and prevent late siblings from filling it back in.
       if (generation === this.generation && this.mode === "buffer") {
         this.generation++;
+        requests.abort();
         this.starting = null;
         for (const channel of this.channels.values()) channel.buffer = null;
       }
       throw error;
+    } finally {
+      if (this.audioRequests === requests) this.audioRequests = null;
     }
     if (generation !== this.generation) return false;
     this.applyGains();
@@ -293,6 +302,8 @@ export class Mixer {
 
   dispose() {
     this.generation++;
+    this.audioRequests?.abort();
+    this.audioRequests = null;
     this.halt();
     for (const channel of this.channels.values()) {
       channel.gain.disconnect();

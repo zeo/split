@@ -325,6 +325,55 @@ test("closing during a body read still skips the obsolete decode", async (t) => 
   assert.equal(await pending, false);
 });
 
+test("switching previews aborts both pending headers and in-flight audio reads", async (t) => {
+  const waiting = [];
+  const ready = [];
+  t.mock.method(globalThis, "fetch", async (url, { signal }) => {
+    if (url === "new") return new Response(new Uint8Array(8));
+    const pending = () => new Promise((resolve, reject) => {
+      waiting.push(signal);
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+    return url === "headers" ? pending() : { ok: true, arrayBuffer: pending };
+  });
+  const old = mixer.load(["headers", "body"].map((stem) => ({ stem, url: stem })), 30, (stem) => ready.push(stem));
+  await settle();
+  assert.equal(waiting.length, 2);
+  assert.ok(waiting.every((signal) => !signal.aborted));
+  const next = mixer.load([{ stem: "headers", url: "headers" }], 20);
+  assert.equal(waiting.length, 3);
+  assert.ok(waiting[0].aborted && waiting[1].aborted);
+  assert.equal(await old, false);
+  // Cleanup of the old request must leave the new one cancellable.
+  assert.equal(waiting[2].aborted, false);
+  mixer.dispose();
+  assert.equal(waiting[2].aborted, true);
+  assert.equal(await next, false);
+  assert.equal(await mixer.load([{ stem: "new", url: "new" }], 10, (stem) => ready.push(stem)), true);
+  assert.deepEqual(ready, ["new"]);
+});
+
+test("a failed lane aborts the remaining audio requests without hiding the failure", async (t) => {
+  const bad = Promise.withResolvers();
+  let reading;
+  t.mock.method(globalThis, "fetch", async (url, { signal }) => {
+    if (url === "bad") return bad.promise;
+    return {
+      ok: true,
+      arrayBuffer: () => new Promise((resolve, reject) => {
+        reading = signal;
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      }),
+    };
+  });
+  const loading = mixer.load(["bad", "slow"].map((stem) => ({ stem, url: stem })), 30);
+  await settle();
+  assert.equal(reading.aborted, false);
+  bad.resolve({ ok: false, status: 404 });
+  await assert.rejects(loading, /bad track answered 404/);
+  assert.equal(reading.aborted, true);
+});
+
 test("failing to cancel an abandoned body does not fail the new session", async (t) => {
   const delayed = Promise.withResolvers();
   t.mock.method(globalThis, "fetch", async (url) =>
