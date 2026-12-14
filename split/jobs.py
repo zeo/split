@@ -20,6 +20,7 @@ from . import catalog, paths, weights
 
 KEEP_DAYS = 7
 KEEP_JOBS = 40
+IDLE_WORKER_SECONDS = 120
 ACTIVE = ("queued", "running")
 CRASHED = "The separation process stopped unexpectedly. Try again, or pick a lighter tier."
 INTERRUPTED = "Split closed before this job finished"
@@ -39,6 +40,7 @@ class Supervisor:
     def __init__(self, target: Callable | None = None):
         self._target = target
         self._ctx = multiprocessing.get_context("spawn")
+        self._stop_lock = threading.Lock()
         self.process = None
         self.inbox = None
         self.outbox = None
@@ -79,10 +81,12 @@ class Supervisor:
         self.process = None
 
     def stop(self) -> None:
-        if self.alive():
-            self.inbox.put(None)
-            self.process.join(3)
-        self.kill()
+        # App shutdown can coincide with an idle worker retiring.
+        with self._stop_lock:
+            if self.alive():
+                self.inbox.put(None)
+                self.process.join(3)
+            self.kill()
 
 
 class Jobs:
@@ -358,9 +362,18 @@ class Jobs:
                 # Only the initial ready/fatal handshake arrives without a request.
                 # Afterwards, submit, download and stop wake this same condition.
                 worker = self.supervisor
-                if worker.device is not None or worker.fatal is not None or not worker.alive():
+                if worker.fatal is not None or not worker.alive():
                     self.lock.wait()
                     continue
+                ready = worker.device is not None
+                if ready and self.lock.wait_for(lambda: self.pending or self._stopping, IDLE_WORKER_SECONDS):
+                    continue
+            if ready:
+                # A drained queue keeps its warm model briefly, not for the lifetime
+                # of the window. Keep the device label. Joining outside the lock
+                # lets submissions queue up; send() restarts the worker on demand.
+                worker.stop()
+                continue
             event = worker.receive(0.5)
             if event is not None and event["type"] in ("ready", "fatal"):
                 self._note(event)

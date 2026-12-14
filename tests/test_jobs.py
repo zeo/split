@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from conftest import wait_for
 
-from split.jobs import KEEP_JOBS
+from split.jobs import IDLE_WORKER_SECONDS, KEEP_JOBS
 
 
 def spec(source, **extra):
@@ -21,7 +21,7 @@ def spec(source, **extra):
     }
 
 
-def test_warm_worker_sleeps_until_work_or_shutdown(make_jobs, tmp_path, monkeypatch):
+def test_warm_worker_waits_once_per_idle_period(make_jobs, tmp_path, monkeypatch):
     jobs = make_jobs()
     waiting = threading.Event()
     timeouts = []
@@ -41,10 +41,59 @@ def test_warm_worker_sleeps_until_work_or_shutdown(make_jobs, tmp_path, monkeypa
     record = jobs.submit(spec(tmp_path / "a.wav"))
     assert wait_for(jobs, record["id"])["status"] == "done"
     assert waiting.wait(2)
-    assert all(timeout is None for timeout in timeouts)
+    assert timeouts == [IDLE_WORKER_SECONDS, IDLE_WORKER_SECONDS]
     jobs.stop()
     jobs._thread.join(2)
     assert not jobs._thread.is_alive()
+
+
+def test_idle_worker_takes_new_submissions_while_retiring(make_jobs, tmp_path, monkeypatch):
+    jobs = make_jobs()
+    worker = jobs.supervisor
+    monkeypatch.setattr("split.jobs.IDLE_WORKER_SECONDS", 0)
+    retiring = threading.Event()
+    release = threading.Event()
+    retired = threading.Event()
+    stop = worker.stop
+    batches = []
+
+    def retire():
+        if threading.current_thread() is jobs._thread:
+            batches.append(len(worker.requests))
+            retiring.set()
+            release.wait(5)
+        stop()
+        if len(batches) == 2:
+            retired.set()
+
+    monkeypatch.setattr(worker, "stop", retire)
+    jobs.start()
+    try:
+        # Startup still reports the device, even when the first job comes much later.
+        assert retiring.wait(2)
+        assert jobs.snapshot()["device"]["kind"] == "cpu"
+        ids = [jobs.submit(spec(tmp_path / name))["id"] for name in ("a.wav", "b.wav")]
+    finally:
+        release.set()
+    assert retired.wait(5)
+    assert batches == [0, 2]
+    assert not worker.alive()
+    assert [jobs.get(key)["status"] for key in ids] == ["done", "done"]
+    assert jobs.snapshot()["device"]["kind"] == "cpu"
+    third = jobs.submit(spec(tmp_path / "c.wav"))
+    assert wait_for(jobs, third["id"])["status"] == "done"
+
+
+def test_idle_shutdown_does_not_interrupt_a_running_job(make_jobs, tmp_path, monkeypatch):
+    jobs = make_jobs("hang")
+    monkeypatch.setattr("split.jobs.IDLE_WORKER_SECONDS", 0)
+    key = jobs.submit(spec(tmp_path / "a.wav"))["id"]
+    jobs.start()
+    wait_for(jobs, key, statuses=("running",))
+    assert jobs.supervisor.alive()
+    assert jobs.supervisor.kills == 0
+    assert jobs.cancel(key)
+    assert wait_for(jobs, key)["status"] == "cancelled"
 
 
 def test_job_runs_to_done_and_persists(make_jobs, tmp_path):
