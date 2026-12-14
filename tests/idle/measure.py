@@ -125,25 +125,26 @@ def exercise(window, supervisor, tone, record):
     reopen()
 
 
-def desktop_run(pipe, home):
+def desktop_run(pipe, home, trial=None):
     os.environ.update(SPLIT_HOME=str(home), SPLIT_DEVICE="cpu", SPLIT_WINDOW="visible")
     import webview
 
     from split import desktop, paths, server
     from split.jobs import Jobs, Supervisor
 
-    # Serve an instrumented copy without editing the checkout or shipping UI.
-    ui = shutil.copytree(paths.web_dir(), home / "ui")
-    probe = (HERE / "lifecycle.js").read_text(encoding="utf-8")
-    with (ui / "app.js").open("a", encoding="utf-8") as script:
-        script.write(f"\n{probe}\n")
-    paths.web_dir = lambda: ui
+    if trial is None:
+        # Serve an instrumented copy without editing the checkout or shipping UI.
+        ui = shutil.copytree(paths.web_dir(), home / "ui")
+        probe = (HERE / "lifecycle.js").read_text(encoding="utf-8")
+        with (ui / "app.js").open("a", encoding="utf-8") as script:
+            script.write(f"\n{probe}\n")
+        paths.web_dir = lambda: ui
     tone = home / "fixture.wav"
     subprocess.run(
         ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=110:duration=5", "-ac", "2", tone],
         check=True,
     )
-    supervisor = Supervisor(target=offline_worker)
+    supervisor = trial.supervisor() if trial else Supervisor(target=offline_worker)
     jobs = Jobs(supervisor=supervisor)
     jobs.prefetch = lambda *_: None
     # Inject a fresh queue: don't migrate a checkout's legacy models.
@@ -156,10 +157,11 @@ def desktop_run(pipe, home):
         nonlocal completed
         window = webview.windows[0]
 
-        def record(phase):
+        def record(phase, epoch_ms=0, offset=0):
             print(f"Settling {phase}", flush=True)
-            time.sleep(10)
-            pipe.send((os.getpid(), window.native.Handle.ToInt64(), phase))
+            if not epoch_ms:
+                time.sleep(10)
+            pipe.send((os.getpid(), window.native.Handle.ToInt64(), phase, epoch_ms, offset))
             if not pipe.poll(60) or not pipe.recv():
                 raise RuntimeError(f"No sampler acknowledgement: {phase}")
             if phase in {"closed", "burst", "settled"}:
@@ -172,7 +174,8 @@ def desktop_run(pipe, home):
                     raise RuntimeError("Preview storage or audio context not released")
 
         try:
-            exercise(window, supervisor, tone, record)
+            run = trial.exercise if trial else exercise
+            run(window, supervisor, tone, record)
             completed = True
         except Exception:
             traceback.print_exc()
@@ -180,18 +183,21 @@ def desktop_run(pipe, home):
             window.destroy()
 
     webview.start = lambda **kwargs: start(func=drive, **kwargs)
+    if trial:
+        trial.epoch_ms = time.time_ns() // 1_000_000
+        trial.start = time.monotonic()
     if desktop.main([]) or not completed:
         raise RuntimeError("Desktop probe did not finish")
     pipe.send(None)
 
 
-def main():
+def main(trial=None):
     if sys.platform != "win32":
         raise RuntimeError("Requires a real Windows desktop")
     with TemporaryDirectory(prefix="split-idle-", ignore_cleanup_errors=True) as temp:
         ctx = multiprocessing.get_context("spawn")
         reader, writer = ctx.Pipe()
-        app = ctx.Process(target=desktop_run, args=(writer, Path(temp)))
+        app = ctx.Process(target=desktop_run, args=(writer, Path(temp), trial))
         app.start()
         writer.close()
         try:
@@ -202,7 +208,7 @@ def main():
                     if app.exitcode != 0:
                         raise RuntimeError(f"App did not exit cleanly: {app.exitcode}")
                     return
-                pid, hwnd, phase = request
+                pid, hwnd, phase, epoch_ms, offset = request
                 if pid != app.pid:
                     raise RuntimeError("Unexpected desktop PID")
                 subprocess.run(
@@ -214,6 +220,8 @@ def main():
                         str(pid),
                         str(hwnd),
                         phase,
+                        str(epoch_ms),
+                        str(offset),
                     ],
                     timeout=55,
                     check=True,

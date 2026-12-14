@@ -1,5 +1,5 @@
 # Run outside Split so the sampler never contributes to its own totals.
-param([int]$AppId, [long]$Hwnd, [string]$Phase)
+param([int]$AppId, [long]$Hwnd, [string]$Phase, [long]$EpochMs = 0, [int]$Offset = 0)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/../../.idle-source/tests/idle/process-memory.ps1"
 
@@ -14,7 +14,15 @@ public static class SplitWindow {
 '@
 
 $minimized = $Phase.EndsWith('-minimized')
+# Center five snapshots on the requested offset. Emit observed start/end
+# times too: a late or busy runner must never masquerade as an exact sample.
+if ($EpochMs) {
+    $observed = [Collections.Generic.List[long]]::new()
+    $delay = $EpochMs + 1000 * $Offset - 2000 - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    if ($delay -gt 0) { Start-Sleep -Milliseconds $delay }
+}
 $report = Measure-IdleMemory -RootId $AppId -Phase $Phase -Verify {
+    if ($EpochMs) { $observed.Add([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - $EpochMs) }
     $owner = [uint32]0
     $null = [SplitWindow]::GetWindowThreadProcessId([IntPtr]$Hwnd, [ref]$owner)
     if ($owner -ne $AppId -or ![SplitWindow]::IsWindowVisible([IntPtr]$Hwnd) -or
@@ -27,10 +35,15 @@ foreach ($sample in $report.samples) {
     $views = @($sample.members | Where-Object { $_.name -eq 'msedgewebview2.exe' })
     $workers = @($sample.members | Where-Object { $_.group -eq 'children' -and $_.name -like 'python*.exe' })
     if ($views.Count -lt 2) { throw "Missing WebView2 process tree during $Phase" }
-    if (($Phase -in 'warm','preview') -ne ($workers.Count -gt 0)) {
+    # The eager worker can retire inside the 120s window: keep the actual
+    # per-snapshot membership, rather than filtering out the transition.
+    if ($EpochMs -and $Offset -eq 120 -and $Phase.StartsWith('eager-')) { continue }
+    $warm = ($Phase -in 'warm','preview') -or ($EpochMs -and $Offset -lt 120 -and $Phase.StartsWith('eager-'))
+    if ($warm -ne ($workers.Count -gt 0)) {
         throw "Unexpected Python worker count during $Phase"
     }
 }
+if ($EpochMs) { Write-Output ("{0} snapshot bounds in ms: {1}" -f $Phase, ($observed -join ',')) }
 Write-Output ("{0}: private working set {1:N2} MiB; private bytes {2:N2} MiB" -f
     $Phase, ($report.summary.total.privateWorkingSet.median / 1MB), ($report.summary.total.privateBytes.median / 1MB))
 $report | ConvertTo-Json -Depth 9 -Compress
