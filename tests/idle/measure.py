@@ -1,0 +1,198 @@
+"""Source desktop diagnostic, run via .github/workflows/idle.yml on a Windows desktop.
+
+Use the real CPU runner and its 120s retirement timer, but replace model inference
+with equal stems. No model downloads, user projects, installer or GPU required.
+The driver and sampler are siblings of or external to the measured app tree.
+"""
+
+import multiprocessing
+import os
+import subprocess
+import sys
+import time
+import traceback
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+HERE = Path(__file__).resolve().parent
+
+
+def offline_worker(inbox, outbox):
+    from split import engine
+
+    def separate(self, model, source, out, report):
+        import soundfile as sf
+
+        data, rate = sf.read(source, dtype="float32", always_2d=True)
+        out.mkdir(parents=True, exist_ok=True)
+        files = {stem: out / f"{stem}.wav" for stem in model.stems.values()}
+        for path in files.values():
+            sf.write(path, data / len(files), rate, subtype="FLOAT")
+        report(1)
+        return files
+
+    engine.Runner._run_model = separate
+    engine.Runner._ensure_weights = lambda *_: None
+    engine.worker_main(inbox, outbox)
+
+
+def wait_for(check, label, timeout=90):
+    deadline = time.monotonic() + timeout
+    while not check():
+        if time.monotonic() >= deadline:
+            raise TimeoutError(label)
+        time.sleep(0.25)
+
+
+def exercise(window, supervisor, tone, record):
+    from split.desktop import _hand_off
+
+    js = window.evaluate_js
+
+    def expect(expression):
+        wait_for(lambda: js(expression), expression)
+
+    def offer():
+        if not _hand_off([str(tone)]):
+            raise RuntimeError("The desktop app did not accept the fixture")
+        expect("document.querySelectorAll('#staged-list > *').length === 1")
+
+    def seek():
+        expect(
+            "!document.querySelector('#session').classList.contains('hidden') && "
+            "document.querySelectorAll('#lanes .lane').length === 7 && "
+            "document.querySelector('#play:enabled') !== null"
+        )
+        expect("document.querySelector('#clock').textContent === '0:00.0'")
+        js("document.dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowRight', shiftKey:true}))")
+        expect("document.querySelector('#clock').textContent === '0:01.0'")
+
+    def idle(phase):
+        wait_for(lambda: supervisor.process is None, "Worker failed to retire", 160)
+        record(phase)
+        window.minimize()
+        record(phase + "-minimized")
+        start = time.monotonic()
+        window.restore()
+        expect("document.visibilityState === 'visible'")
+        js("document.querySelector('#open-help').click()")
+        expect("document.querySelector('#help-sheet').open")
+        print(f"{phase}: restore to help dialog {(time.monotonic() - start) * 1000:.0f} ms", flush=True)
+        js("document.querySelector('#help-sheet').close()")
+
+    wait_for(lambda: supervisor.device is not None, "CPU device handshake")
+    expect("document.querySelector('#device')?.textContent === 'cpu only'")
+    record("warm")
+    idle("clean")
+    js("document.dispatchEvent(new KeyboardEvent('keydown', {key:'s'}))")
+    offer()
+    start = time.monotonic()
+    js("document.querySelector('#go').click()")
+    seek()
+    print(f"Post-idle fixture to first seek {time.monotonic() - start:.2f} s", flush=True)
+    record("preview")
+    offer()
+    js("document.querySelector('#clear-staged').click()")
+    expect(
+        "document.querySelector('#session').classList.contains('hidden') && "
+        "!document.querySelector('#lanes .lane') && !document.querySelector('#staged-list > *')"
+    )
+    idle("closed")
+    start = time.monotonic()
+    js("document.querySelector('#jobs .job').click()")
+    seek()
+    if supervisor.process is not None:
+        raise RuntimeError("Reopening preview restarted the worker")
+    print(f"Reopen to seek without worker {time.monotonic() - start:.2f} s", flush=True)
+
+
+def desktop_run(pipe, home):
+    os.environ.update(SPLIT_HOME=str(home), SPLIT_DEVICE="cpu", SPLIT_WINDOW="visible")
+    import webview
+
+    from split import desktop, server
+    from split.jobs import Jobs, Supervisor
+
+    tone = home / "fixture.wav"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=110:duration=5", "-ac", "2", tone],
+        check=True,
+    )
+    supervisor = Supervisor(target=offline_worker)
+    jobs = Jobs(supervisor=supervisor)
+    jobs.prefetch = lambda *_: None
+    # Inject a fresh queue: don't migrate a checkout's legacy models.
+    create = server.create_app
+    server.create_app = lambda: create(jobs=jobs)
+    start = webview.start
+    completed = False
+
+    def drive():
+        nonlocal completed
+        window = webview.windows[0]
+
+        def record(phase):
+            print(f"Settling {phase}", flush=True)
+            time.sleep(10)
+            pipe.send((os.getpid(), window.native.Handle.ToInt64(), phase))
+            if not pipe.poll(60) or not pipe.recv():
+                raise RuntimeError(f"No sampler acknowledgement: {phase}")
+
+        try:
+            exercise(window, supervisor, tone, record)
+            completed = True
+        except Exception:
+            traceback.print_exc()
+        finally:
+            window.destroy()
+
+    webview.start = lambda **kwargs: start(func=drive, **kwargs)
+    if desktop.main([]) or not completed:
+        raise RuntimeError("Desktop probe did not finish")
+    pipe.send(None)
+
+
+def main():
+    if sys.platform != "win32":
+        raise RuntimeError("Requires a real Windows desktop")
+    with TemporaryDirectory(prefix="split-idle-", ignore_cleanup_errors=True) as temp:
+        ctx = multiprocessing.get_context("spawn")
+        reader, writer = ctx.Pipe()
+        app = ctx.Process(target=desktop_run, args=(writer, Path(temp)))
+        app.start()
+        writer.close()
+        try:
+            while reader.poll(240):
+                request = reader.recv()
+                if request is None:
+                    app.join(20)
+                    if app.exitcode != 0:
+                        raise RuntimeError(f"App did not exit cleanly: {app.exitcode}")
+                    return
+                pid, hwnd, phase = request
+                if pid != app.pid:
+                    raise RuntimeError("Unexpected desktop PID")
+                subprocess.run(
+                    [
+                        "powershell.exe",
+                        "-NoProfile",
+                        "-File",
+                        HERE / "sample.ps1",
+                        str(pid),
+                        str(hwnd),
+                        phase,
+                    ],
+                    timeout=55,
+                    check=True,
+                )
+                reader.send(True)
+            raise TimeoutError("Waiting for desktop probe")
+        finally:
+            reader.close()
+            if app.is_alive():
+                app.terminate()
+                app.join(10)
+
+
+if __name__ == "__main__":
+    main()
