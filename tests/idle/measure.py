@@ -7,6 +7,7 @@ The driver and sampler are siblings of or external to the measured app tree.
 
 import multiprocessing
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -91,28 +92,52 @@ def exercise(window, supervisor, tone, record):
     seek()
     print(f"Post-idle fixture to first seek {time.monotonic() - start:.2f} s", flush=True)
     record("preview")
-    offer()
-    js("document.querySelector('#clear-staged').click()")
-    expect(
-        "document.querySelector('#session').classList.contains('hidden') && "
-        "!document.querySelector('#lanes .lane') && !document.querySelector('#staged-list > *')"
-    )
+
+    def close_preview():
+        offer()
+        js("document.querySelector('#clear-staged').click()")
+        expect(
+            "document.querySelector('#session').classList.contains('hidden') && "
+            "!document.querySelector('#lanes .lane') && !document.querySelector('#staged-list > *')"
+        )
+
+    close_preview()
     idle("closed")
-    start = time.monotonic()
-    js("document.querySelector('#jobs .job').click()")
-    seek()
-    if supervisor.process is not None:
-        raise RuntimeError("Reopening preview restarted the worker")
-    print(f"Reopen to seek without worker {time.monotonic() - start:.2f} s", flush=True)
+
+    def reopen():
+        start = time.monotonic()
+        js("document.querySelector('#jobs .job').click()")
+        seek()
+        if supervisor.process is not None:
+            raise RuntimeError("Reopening preview restarted the worker")
+        print(f"Reopen to seek without worker {time.monotonic() - start:.2f} s", flush=True)
+
+    for _ in range(3):
+        reopen()
+        close_preview()
+    # Observe the burst before and after the same quiescent interval in both arms.
+    from split.jobs import IDLE_WORKER_SECONDS
+
+    deadline = time.monotonic() + IDLE_WORKER_SECONDS
+    record("burst")
+    time.sleep(max(0, deadline - time.monotonic()))
+    idle("settled")
+    reopen()
 
 
-def desktop_run(pipe, home):
+def desktop_run(pipe, home, cleanup):
     os.environ.update(SPLIT_HOME=str(home), SPLIT_DEVICE="cpu", SPLIT_WINDOW="visible")
     import webview
 
-    from split import desktop, server
+    from split import desktop, paths, server
     from split.jobs import Jobs, Supervisor
 
+    # Each arm serves an instrumented copy, never editing the checkout or shipping UI.
+    ui = shutil.copytree(paths.web_dir(), home / "ui")
+    probe = (HERE / "lifecycle.js").read_text(encoding="utf-8")
+    with (ui / "app.js").open("a", encoding="utf-8") as script:
+        script.write(f"\nconst testCleanup = {str(cleanup).lower()};\n{probe}\n")
+    paths.web_dir = lambda: ui
     tone = home / "fixture.wav"
     subprocess.run(
         ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=110:duration=5", "-ac", "2", tone],
@@ -137,6 +162,14 @@ def desktop_run(pipe, home):
             pipe.send((os.getpid(), window.native.Handle.ToInt64(), phase))
             if not pipe.poll(60) or not pipe.recv():
                 raise RuntimeError(f"No sampler acknowledgement: {phase}")
+            if phase in {"closed", "burst", "settled"}:
+                stats = window.evaluate_js("window.previewStats()")
+                print(f"{phase} preview lifecycle: {stats}", flush=True)
+                expected = 1 if phase == "closed" else 4
+                if stats["disposed"] != 7 * expected or stats["closed"] != (expected if cleanup else 0):
+                    raise RuntimeError("Unexpected number of discarded buffers or contexts")
+                if bool(stats["detachedBytes"]) != cleanup:
+                    raise RuntimeError("Wrong audio cleanup arm")
 
         try:
             exercise(window, supervisor, tone, record)
@@ -152,13 +185,13 @@ def desktop_run(pipe, home):
     pipe.send(None)
 
 
-def main():
+def run(cleanup):
     if sys.platform != "win32":
         raise RuntimeError("Requires a real Windows desktop")
     with TemporaryDirectory(prefix="split-idle-", ignore_cleanup_errors=True) as temp:
         ctx = multiprocessing.get_context("spawn")
         reader, writer = ctx.Pipe()
-        app = ctx.Process(target=desktop_run, args=(writer, Path(temp)))
+        app = ctx.Process(target=desktop_run, args=(writer, Path(temp), cleanup))
         app.start()
         writer.close()
         try:
@@ -195,4 +228,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    for cleanup in (False, True):
+        print("ARM:", "release" if cleanup else "control", flush=True)
+        run(cleanup)
