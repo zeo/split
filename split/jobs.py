@@ -280,12 +280,14 @@ class Jobs:
     def progress(self) -> dict:
         """Just the moving numbers of running work, for the many updates between structural changes."""
         with self.lock:
+            # The single supervisor sets and clears current under this lock.
+            # Don't walk every queued and finished job on each progress tick.
+            jobs = {}
+            if self.current is not None:
+                record = self.records[self.current]
+                jobs[self.current] = {field: record.get(field) for field in PROGRESS}
             return {
-                "jobs": {
-                    key: {field: record.get(field) for field in PROGRESS}
-                    for key, record in self.records.items()
-                    if record["status"] == "running"
-                },
+                "jobs": jobs,
                 "downloads": {
                     key: {"fraction": state["fraction"]}
                     for key, state in self.downloads.items()

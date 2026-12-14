@@ -272,11 +272,15 @@ export function queueProgress(page, state, { tick, paintJob, paintDownload }) {
     }
   });
 
+  // Only one job runs at a time. Remember its slot, not the snapshot or
+  // record: the next snapshot can replace, move or remove the same ID.
+  let runningIndex = 0;
   function onProgress(progress) {
     const visible = !page.hidden;
     const { jobs, downloads } = state.snapshot;
     for (const [id, fields] of Object.entries(progress.jobs)) {
-      const job = jobs.find((j) => j.id === id);
+      if (jobs[runningIndex]?.id !== id) runningIndex = jobs.findIndex((j) => j.id === id);
+      const job = jobs[runningIndex];
       if (!job) continue;
       Object.assign(job, fields);
       if (visible) paintJob(job);

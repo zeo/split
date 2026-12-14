@@ -447,3 +447,27 @@ test("a removed row's late retry cannot affect a new row with the same id", asyn
   await next;
   assert.deepEqual(rendered, ["fresh"]);
 });
+
+test("progress reuses the running slot but never a stale job across snapshots", () => {
+  const ui = progressFixture();
+  let checks = 0;
+  const waiting = { get id() { checks++; return "queued"; } };
+  const old = ui.state.snapshot.jobs[0];
+  const update = (fraction) => ui.onProgress({ jobs: { a: { fraction } }, downloads: {} });
+  ui.state.snapshot.jobs.unshift(waiting);
+  update(0.1);
+  const scanned = checks;
+  update(0.2);
+  assert.equal(checks, scanned);
+  const fresh = { id: "a" };
+  ui.state.snapshot = { jobs: [waiting, fresh], downloads: {} };
+  update(0.3);
+  assert.equal(old.fraction, 0.2);
+  assert.equal(fresh.fraction, 0.3);
+  ui.state.snapshot.jobs.reverse();
+  update(0.4);
+  assert.equal(fresh.fraction, 0.4);
+  ui.state.snapshot.jobs = [waiting];
+  update(0.5);
+  assert.deepEqual(ui.draws, [["a", 0.1], ["a", 0.2], ["a", 0.3], ["a", 0.4]]);
+});

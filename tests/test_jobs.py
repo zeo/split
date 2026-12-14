@@ -222,3 +222,23 @@ def test_progress_moves_the_tick_and_leaves_the_list_alone(make_jobs, tmp_path):
     version, tick = jobs.wait(seen, 5.0)
     assert version == seen[0] and tick > seen[1]
     assert jobs.progress()["jobs"][record["id"]]["phase"] == "encode"
+
+
+def test_progress_does_not_scan_queue_or_history(make_jobs, tmp_path):
+    class IndexedRecords(dict):
+        def items(self):
+            pytest.fail("progress should read only the current job")
+
+    jobs = make_jobs("hang")
+    jobs.records = IndexedRecords(jobs.records)
+    first, second = [jobs.submit(spec(tmp_path / name))["id"] for name in ("a.wav", "b.wav")]
+    assert jobs.progress()["jobs"] == {}
+    jobs.start()
+    wait_for(jobs, first, statuses=("running",))
+    assert list(jobs.progress()["jobs"]) == [first]
+    assert jobs.cancel(first)
+    wait_for(jobs, second, statuses=("running",))
+    assert list(jobs.progress()["jobs"]) == [second]
+    assert jobs.cancel(second)
+    wait_for(jobs, second)
+    assert jobs.progress()["jobs"] == {}
