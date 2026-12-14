@@ -1,7 +1,7 @@
 import { api, catalogUpdates, exportSession, native, subscribe, takeOffer, waveform, whenNative } from "./api.js";
 import { drawWave, formatTime, observeLanes, playbackFrames, rulerRenderer, TimelineDrag } from "./lanes.js";
 import { Mixer } from "./mixer.js";
-import { StagedList, bindJobRows, downloading, queueProgress, queueRetries, stepsForStems, syncJobRows, syncModelRows, updateTaskLabel } from "./staging.js";
+import { StagedList, bindJobRows, downloading, queueProgress, queueRetries, stepsForStems, syncJobRows, syncModelRows, updateJobBar, updateTaskLabel } from "./staging.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -499,17 +499,14 @@ function jobRow(id) {
   task.className = "job-task mono";
   const status = document.createElement("span");
   status.className = "job-status";
-  const bar = document.createElement("span");
-  bar.className = "bar";
-  bar.append(document.createElement("span"));
   const text = document.createElement("span");
   text.className = "text";
-  status.append(bar, text);
+  status.append(text);
   const actions = document.createElement("span");
   actions.className = "job-actions";
   row.append(dot, name, task, status, actions);
   registerRow(row, id);
-  return { row, name, task, bar, text, actions, status: null, selected: null, label: null, percent: null, message: null };
+  return { row, name, task, bar: null, text, actions, status: null, selected: null, label: null, percent: null, message: null };
 }
 
 function setText(node, value) {
@@ -524,11 +521,7 @@ function fillJobRow(entry, job) {
   }
   setText(entry.name, job.name);
   updateTaskLabel(entry, job, state.catalog.tasks, taskLine);
-  const percent = Math.round((job.fraction || 0) * 100);
-  if (entry.percent !== percent) {
-    entry.bar.firstChild.style.width = `${percent}%`;
-    entry.percent = percent;
-  }
+  updateJobBar(entry, job);
   const text = jobStatusText(job);
   if (entry.message !== text) {
     entry.text.textContent = entry.text.title = text;
@@ -537,7 +530,6 @@ function fillJobRow(entry, job) {
   if (entry.status === job.status) return;
   entry.status = job.status;
   entry.row.dataset.status = job.status;
-  entry.bar.classList.toggle("hidden", job.status !== "running");
   entry.actions.replaceChildren(...jobActions(job, entry));
 }
 

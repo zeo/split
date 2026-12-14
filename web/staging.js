@@ -138,6 +138,31 @@ export function bindJobRows(list, rows, pick, act) {
   return (row, id) => { row[jobId] = id; };
 }
 
+// The dock only shows progress for running jobs. Leave queued and completed
+// rows with just the status text, including after a run ends.
+export function updateJobBar(entry, job) {
+  if (job.status !== "running") {
+    if (entry.bar) {
+      entry.bar.remove();
+      entry.bar = null;
+      entry.percent = null;
+    }
+    return;
+  }
+  const percent = Math.round((job.fraction || 0) * 100);
+  if (!entry.bar) {
+    const doc = entry.text.ownerDocument;
+    entry.bar = doc.createElement("span");
+    entry.bar.className = "bar";
+    entry.bar.append(doc.createElement("span"));
+    entry.text.before(entry.bar);
+  }
+  if (entry.percent !== percent) {
+    entry.bar.firstChild.style.width = `${percent}%`;
+    entry.percent = percent;
+  }
+}
+
 // Progress updates mutate jobs in place. Keep only the fields used by taskLine;
 // a catalog refresh can also rename a task or tier.
 export function updateTaskLabel(entry, job, tasks, taskLine) {

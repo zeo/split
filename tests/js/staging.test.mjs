@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { StagedList, bindJobRows, queueProgress, queueRetries, stepsForStems, syncJobRows, syncModelRows, updateTaskLabel } from "../../web/staging.js";
+import { StagedList, bindJobRows, queueProgress, queueRetries, stepsForStems, syncJobRows, syncModelRows, updateJobBar, updateTaskLabel } from "../../web/staging.js";
 
 function fixture() {
   const children = new Set();
@@ -172,6 +172,43 @@ test("adding jobs at one end preserves attached controls; mixed insertions or re
   render("f", "e", "d", "c", "b", "a", "g");
   render("i", "f", "e", "d", "c", "b", "a", "g", "h");
   assert.deepEqual(changes, ["replace", ["c"], ["e", "d"], "replace", ["g"], "replace"]);
+});
+
+test("only running rows own a bar and a restarted run paints its first percentage", () => {
+  const widths = [];
+  let nodes = 0, visible = null;
+  const ownerDocument = {
+    createElement(tag) {
+      assert.equal(tag, "span");
+      nodes++;
+      return {
+        style: { set width(value) { widths.push(value); } },
+        append(fill) { this.firstChild = fill; },
+        remove() { assert.equal(visible, this); visible = null; },
+      };
+    },
+  };
+  const text = { ownerDocument, before(bar) { assert.equal(visible, null); visible = bar; } };
+  const entry = { text, bar: null, percent: null };
+  const update = (status, fraction) => updateJobBar(entry, { status, fraction });
+  for (const status of ["queued", "done", "cancelled", "error"]) update(status, 1);
+  assert.equal(nodes, 0);
+  update("running", null);
+  const first = visible;
+  assert.equal(first.className, "bar");
+  update("running", 0.125);
+  update("running", 0.129);
+  assert.equal(visible, first);
+  assert.equal(nodes, 2);
+  assert.deepEqual(widths, ["0%", "13%"]);
+  update("done", 1);
+  assert.equal(visible, null);
+  assert.equal(entry.bar, null);
+  update("running", 0.13);
+  assert.notEqual(visible, first);
+  assert.deepEqual(widths, ["0%", "13%", "13%"]);
+  update("cancelled", 0.13);
+  assert.equal(visible, null);
 });
 
 test("task labels follow catalog and in-place changes but skip unchanged progress updates", () => {
