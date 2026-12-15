@@ -492,6 +492,19 @@ test("long previews still stream through media elements without fetching buffers
   assert.equal(close.mock.callCount(), 1);
   assert.equal(mixer.context, null);
   assert.ok(elements.every((node) => !node.running && node.src === ""));
+
+  const full = ["original", "vocals", "drums", "bass", "guitar", "piano", "other"];
+  for (const count of [4, 5, 7]) {
+    const lanes = full.slice(0, count);
+    elements.length = 0;
+    mixer.ensureContext().createMediaElementSource = (element) => { elements.push(element); return new FakeNode(); };
+    assert.ok(await mixer.load(lanes.map((stem) => ({ stem, url: stem })), 1000));
+    const expected = count === 4 ? lanes : lanes.map((stem) => stem + "?preview=true");
+    assert.deepEqual(elements.map((node) => node.src), expected);
+    assert.ok(await mixer.play());
+    mixer.dispose();
+    assert.ok(elements.every((node) => !node.running && node.src === ""));
+  }
 });
 
 function streamTracks(player) {

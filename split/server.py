@@ -23,6 +23,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
+from starlette.datastructures import MutableHeaders
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import __version__, catalog, media, paths, weights
@@ -35,6 +36,27 @@ _UNSAFE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 _SUFFIX = re.compile(r"\.[a-z0-9]{1,8}")
 # the mixer's faders top out at +6 dB
 MAX_MIX_GAIN = 2.0
+
+
+# A live events connection leaves only five HTTP/1.1 connections in Chromium.
+# Large media reads can hold them while waiting for playback to drain their
+# buffers, stranding the last lanes. Give the next lane a turn between ranges.
+_PREVIEW_BYTES = 512 * 1024
+
+
+class _PreviewResponse(FileResponse):
+    async def __call__(self, scope, receive, send):
+        # Limit only forward single ranges (RFC 9110 §15.3.7). Leave file size,
+        # validators, suffix/multipart requests and error handling to FileResponse.
+        scope = scope.copy()
+        headers = MutableHeaders(scope=scope)
+        match = re.fullmatch(r"bytes=([0-9]{1,19})-([0-9]{0,19})", headers.get("range", ""))
+        if match:
+            start, end = match.groups()
+            last = int(start) + _PREVIEW_BYTES - 1
+            if not end or int(end) > last:
+                headers["range"] = f"bytes={start}-{last}"
+        await super().__call__(scope, receive, send)
 
 
 def safe_name(name: str) -> str:
@@ -377,9 +399,10 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
         return {"deleted": job_id}
 
     @app.get("/api/jobs/{job_id}/stems/{stem}")
-    def get_stem(job_id: str, stem: str, download: bool = False) -> FileResponse:
+    def get_stem(job_id: str, stem: str, download: bool = False, preview: bool = False) -> FileResponse:
         job, path = output(job_id, stem)
-        return FileResponse(
+        response = _PreviewResponse if preview and not download else FileResponse
+        return response(
             path,
             media_type=media.MEDIA_TYPES[job["format"]],
             filename=f"{job['name']} - {stem}.{job['format']}",
@@ -430,8 +453,9 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
         return path
 
     @app.get("/api/jobs/{job_id}/original")
-    def get_original(job_id: str) -> FileResponse:
-        return FileResponse(original(job_id), media_type="audio/flac")
+    def get_original(job_id: str, preview: bool = False) -> FileResponse:
+        response = _PreviewResponse if preview else FileResponse
+        return response(original(job_id), media_type="audio/flac")
 
     @app.get("/api/jobs/{job_id}/peaks/{stem}")
     def get_peaks(job_id: str, stem: str) -> FileResponse:

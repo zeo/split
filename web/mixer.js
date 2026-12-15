@@ -117,7 +117,9 @@ export class Mixer {
       if (this.mode === "media") {
         const element = new Audio();
         element.preload = "auto";
-        element.src = url;
+        // Leave room for the event stream and UI requests. A long song
+        // can otherwise occupy every connection before all lanes can play.
+        element.src = stems.length >= 5 ? `${url}?preview=true` : url;
         context.createMediaElementSource(element).connect(channel.gain);
         channel.element = element;
       } else {

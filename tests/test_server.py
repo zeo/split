@@ -570,6 +570,42 @@ def test_original_mix_is_served_beside_the_stems(client, tmp_path):
     assert client.get(f"/api/jobs/{job['id']}/peaks/original").json()["peak"] == [0.9]
 
 
+@pytest.mark.parametrize("lane", ["stems/vocals", "original"])
+def test_streamed_preview_ranges_take_turns_without_truncating_the_file(client, tmp_path, lane):
+    body = {"paths": [str(song_in(tmp_path, "song.wav"))], "task": "vocals"}
+    created = authed(client, "POST", "/api/jobs", json=body).json()
+    job = wait_for(client.jobs, created["jobs"][0]["id"])
+    filename = job["original"] if lane == "original" else job["outputs"]["vocals"]
+    limit = server._PREVIEW_BYTES
+    contents = bytes(range(251)) * (2 * limit // 251 + 1)
+    (client.jobs.job_dir(job["id"]) / filename).write_bytes(contents)
+    url = f"/api/jobs/{job['id']}/{lane}"
+    preview = url + "?preview=true"
+    first = client.get(preview, headers={"Range": "bytes=0-"})
+    assert first.status_code == 206
+    assert first.headers["content-range"] == f"bytes 0-{limit - 1}/{len(contents)}"
+    assert first.content == contents[:limit]
+    tag = first.headers["etag"]
+    second = client.get(preview, headers={"Range": f"bytes={limit}-{len(contents) - 1}", "If-Range": tag})
+    assert second.status_code == 206
+    assert second.headers["content-range"] == f"bytes {limit}-{2 * limit - 1}/{len(contents)}"
+    last = client.get(preview, headers={"Range": f"bytes={2 * limit}-"})
+    assert last.status_code == 206
+    assert first.content + second.content + last.content == contents
+
+    assert client.get(preview, headers={"Range": "bytes=7-12"}).content == contents[7:13]
+    assert client.get(preview, headers={"Range": "bytes=-12"}).content == contents[-12:]
+    assert client.get(preview, headers={"Range": f"bytes={len(contents)}-"}).status_code == 416
+    stale = client.get(preview, headers={"Range": "bytes=0-", "If-Range": '"stale"'})
+    assert stale.status_code == 200 and stale.content == contents
+    assert client.get(preview).content == contents
+    assert client.get(url, headers={"Range": "bytes=0-"}).content == contents
+    if lane != "original":
+        download = client.get(preview + "&download=true", headers={"Range": "bytes=0-"})
+        assert download.headers["content-disposition"].startswith("attachment")
+        assert download.content == contents
+
+
 def test_clearing_history_keeps_active_jobs(make_jobs, tmp_path):
     jobs = make_jobs("hang")
     with TestClient(create_app(jobs=jobs, token=TOKEN), base_url="http://127.0.0.1") as hung:
