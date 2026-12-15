@@ -12,7 +12,7 @@ import pytest
 from conftest import wait_for
 
 from split import catalog, weights
-from split.jobs import IDLE_WORKER_SECONDS, KEEP_JOBS
+from split.jobs import IDLE_WORKER_SECONDS, KEEP_JOBS, Supervisor
 
 
 def spec(source, **extra):
@@ -25,6 +25,25 @@ def spec(source, **extra):
         "format": "wav",
         **extra,
     }
+
+
+def _echo(inbox, outbox):
+    while (request := inbox.get(timeout=10)) is not None:
+        outbox.put(request)
+
+
+def test_idle_retirement_drops_ipc_queues_and_restarts():
+    worker = Supervisor(target=_echo)
+    try:
+        for index in range(2):
+            request = {"key": str(index)}
+            worker.send(request)
+            assert worker.receive(10) == request
+            worker.retire()
+            assert not worker.alive()
+            assert worker.inbox is worker.outbox is None
+    finally:
+        worker.stop()
 
 
 def test_warm_worker_waits_once_per_idle_period(make_jobs, tmp_path, monkeypatch):

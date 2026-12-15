@@ -125,6 +125,12 @@ class Supervisor:
                 self.process.join(3)
             self.kill()
 
+    def retire(self) -> None:
+        # Only the queue loop retires an idle worker. Unlike a shutdown
+        # during a job, no send or receive can still be using these pipes.
+        self.stop()
+        self.inbox = self.outbox = None
+
 
 class Jobs:
     def __init__(self, root: Path | None = None, supervisor: Supervisor | None = None):
@@ -484,7 +490,7 @@ class Jobs:
                 # A drained queue keeps its warm model briefly, not for the lifetime
                 # of the window. Keep the device label. Joining outside the lock
                 # lets submissions queue up; send() restarts the worker on demand.
-                worker.stop()
+                worker.retire()
                 continue
             event = worker.receive(0.5)
             if event is not None and event["type"] in ("ready", "fatal"):

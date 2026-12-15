@@ -119,6 +119,9 @@ class FakeSupervisor:
     def stop(self) -> None:
         self.running = False
 
+    def retire(self) -> None:
+        self.stop()
+
 
 @pytest.fixture
 def make_jobs(tmp_path):
