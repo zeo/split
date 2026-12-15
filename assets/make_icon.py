@@ -37,7 +37,8 @@ def main() -> None:
     icon = square.resize((SIZE, SIZE), Image.LANCZOS)
     icon.save(HERE / "icon-1024.png")
     icon.save(HERE / "icon.ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
-    icon.resize((180, 180), Image.LANCZOS).save(HERE.parent / "web" / "favicon.png")
+    # a browser tab draws the favicon at 16 or 32 css pixels; 64 covers 2x screens
+    icon.resize((64, 64), Image.LANCZOS).save(HERE.parent / "web" / "favicon.png", optimize=True)
 
 
 if __name__ == "__main__":

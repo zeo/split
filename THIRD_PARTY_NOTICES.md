@@ -47,7 +47,6 @@ BS-RoFormer SW is reported to be extracted from Apple Logic Pro. Its original up
 | soundfile and libsndfile | 0.14.0 | BSD-3-Clause, LGPL-2.1 | https://github.com/bastibe/python-soundfile |
 | soxr | 1.1.0 | LGPL-2.1-or-later | https://github.com/dofuuz/python-soxr |
 | ONNX Runtime | 1.31.0 | MIT | https://github.com/microsoft/onnxruntime |
-| Atkinson Hyperlegible Next and Mono | variable fonts from google/fonts | OFL-1.1 | https://github.com/google/fonts/tree/main/ofl |
 | Commit Mono | V143 | OFL-1.1 | https://github.com/eigilnikolajsen/commit-mono |
 | Hanken Grotesk | variable | OFL-1.1 | https://github.com/marcologous/hanken-grotesk |
 

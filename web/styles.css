@@ -12,18 +12,6 @@
   font-weight: 100 900;
   font-display: swap;
 }
-@font-face {
-  font-family: "Atkinson Next";
-  src: url("fonts/AtkinsonHyperlegibleNext.ttf") format("truetype");
-  font-weight: 200 800;
-  font-display: swap;
-}
-@font-face {
-  font-family: "Atkinson Mono";
-  src: url("fonts/AtkinsonHyperlegibleMono.ttf") format("truetype");
-  font-weight: 200 800;
-  font-display: swap;
-}
 
 /* ink plates, bevelled keys, paper as the only accent, lowercase mono chrome */
 :root {

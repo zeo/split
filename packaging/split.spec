@@ -9,7 +9,6 @@ FFMPEG = ROOT / "build" / "ffmpeg"
 
 datas = [
     (str(ROOT / "web"), "web"),
-    (str(ROOT / "assets" / "icon-1024.png"), "assets"),
     (str(ROOT / "assets" / "icon.ico"), "assets"),
     (str(ROOT / "LICENSE-MIT"), "licenses"),
     (str(ROOT / "LICENSE-APACHE"), "licenses"),
