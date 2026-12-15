@@ -34,6 +34,7 @@ dates are release-tag dates.
 - songs whose names use letters outside the Windows code page, such as Cyrillic, separate instead of failing to read
 
 ### build
+- the local API runs on Starlette directly instead of FastAPI, which drops FastAPI, pydantic and pydantic-core from the app: the HTTP process starts in well under half the time and idles about 17 MB smaller
 - running from source needs Python 3.13, the version the Windows build ships
 - audio-separator 0.48.0, which loads model weights without running pickled code; split still loads only the files it verified against its own catalog and never downloads mid-job
 

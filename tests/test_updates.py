@@ -2,7 +2,7 @@ import json
 import subprocess
 
 import pytest
-from fastapi.testclient import TestClient
+from starlette.testclient import TestClient
 
 from split import __version__, updates
 from split.server import create_app

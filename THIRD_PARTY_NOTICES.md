@@ -39,7 +39,6 @@ BS-RoFormer SW is reported to be extracted from Apple Logic Pro. Its original up
 | diffq-fixed | 0.2.4 | CC-BY-NC-4.0 | https://pypi.org/project/diffq-fixed |
 | pywebview | 6.2.1 | BSD-3-Clause | https://github.com/r0x0r/pywebview |
 | pythonnet | 3.2.1 | MIT | https://github.com/pythonnet/pythonnet |
-| FastAPI | 0.143.0 | MIT | https://github.com/fastapi/fastapi |
 | Starlette | 1.8.0 | BSD-3-Clause | https://github.com/encode/starlette |
 | Uvicorn | 0.54.0 | BSD-3-Clause | https://github.com/encode/uvicorn |
 | NumPy, SciPy, scikit-learn | see build | BSD-3-Clause | https://numpy.org, https://scipy.org, https://scikit-learn.org |

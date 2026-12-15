@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -14,17 +15,22 @@ import threading
 import uuid
 import zipfile
 from contextlib import asynccontextmanager, closing, suppress
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 from tempfile import SpooledTemporaryFile, TemporaryDirectory
 from weakref import WeakValueDictionary
 from zlib import crc32
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
-from fastapi.staticfiles import StaticFiles
+from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import MutableHeaders
+from starlette.exceptions import HTTPException
+from starlette.middleware import Middleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.requests import Request
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
 
 from . import __version__, catalog, media, paths, weights
 from .jobs import Jobs
@@ -70,6 +76,62 @@ class _PreviewResponse(FileResponse):
             if not end or int(end) > last:
                 headers["range"] = f"bytes={start}-{last}"
         await super().__call__(scope, receive, send)
+
+
+# Query flags parse as they did under FastAPI's pydantic validation.
+_TRUE = frozenset(("1", "on", "t", "true", "y", "yes"))
+_FALSE = frozenset(("0", "off", "f", "false", "n", "no"))
+
+
+def _flag(name: str, raw: str) -> bool:
+    value = raw.lower()
+    if value in _TRUE:
+        return True
+    if value in _FALSE:
+        return False
+    raise HTTPException(422, f"{name} must be true or false")
+
+
+async def _error(request: Request, exc: HTTPException) -> Response:
+    # The page reads error messages from {"detail": ...}.
+    if exc.status_code < 200 or exc.status_code in (204, 304):
+        return Response(status_code=exc.status_code, headers=exc.headers)
+    return JSONResponse({"detail": exc.detail}, exc.status_code, headers=exc.headers)
+
+
+class _Api(Route):
+    """One API endpoint. Path parameters, and query parameters named in the handler's
+    signature with a str or bool default, arrive as keyword arguments; a dict comes
+    back as JSON. Plain functions run on the thread pool, as they did under FastAPI.
+    """
+
+    def __init__(self, method: str, path: str, handler, guard=None):
+        parameters = inspect.signature(handler).parameters
+        query = {
+            name: isinstance(parameter.default, bool)
+            for name, parameter in parameters.items()
+            if isinstance(parameter.default, str | bool)
+        }
+        wants_request = "request" in parameters
+        call = handler if inspect.iscoroutinefunction(handler) else partial(run_in_threadpool, handler)
+
+        async def endpoint(request: Request) -> Response:
+            if guard is not None:
+                guard(request)
+            arguments = dict(request.path_params)
+            if wants_request:
+                arguments["request"] = request
+            for name, flag in query.items():
+                raw = request.query_params.get(name)
+                if raw is not None:
+                    arguments[name] = _flag(name, raw) if flag else raw
+            result = await call(**arguments)
+            return result if isinstance(result, Response) else JSONResponse(result)
+
+        super().__init__(path, endpoint, methods=[method], name=handler.__name__)
+        # GET routes answered no implicit HEAD before; keep the plain handler for direct calls.
+        self.methods = {method}
+        self.endpoint = handler
 
 
 def safe_name(name: str) -> str:
@@ -279,12 +341,14 @@ def _reveal(target: Path) -> None:
         subprocess.Popen(["xdg-open", str(target if target.is_dir() else target.parent)])
 
 
-def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Updates | None = None) -> FastAPI:
+def create_app(
+    jobs: Jobs | None = None, token: str | None = None, updates: Updates | None = None
+) -> Starlette:
     token = token or secrets.token_urlsafe(24)
     holder: dict = {}
 
     @asynccontextmanager
-    async def lifespan(app: FastAPI):
+    async def lifespan(app: Starlette):
         if jobs is None:
             paths.migrate_legacy_models(catalog.file_names())
         holder["jobs"] = jobs or Jobs()
@@ -295,8 +359,11 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
         holder["updates"].stop()
         holder["jobs"].stop()
 
-    app = FastAPI(title="split", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None)
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+    app = Starlette(
+        middleware=[Middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])],
+        exception_handlers={HTTPException: _error},
+        lifespan=lifespan,
+    )
     app.state.token = token
     app.state.focus = lambda: None
     app.state.quit = lambda: None
@@ -320,6 +387,13 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
         if not secrets.compare_digest(request.headers.get(TOKEN_HEADER, ""), token):
             raise HTTPException(403, "This request did not come from the Split window")
 
+    def route(method: str, path: str, *, guarded: bool = False):
+        def register(handler):
+            app.router.routes.append(_Api(method, path, handler, guard if guarded else None))
+            return handler
+
+        return register
+
     def record(job_id: str) -> dict:
         found = store().get(job_id)
         if found is None:
@@ -334,7 +408,7 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
             raise HTTPException(404, "That stem is not ready")
         return job, path
 
-    @app.get("/", include_in_schema=False)
+    @route("GET", "/")
     def index() -> HTMLResponse:
         html = (paths.web_dir() / "index.html").read_text(encoding="utf-8")
         return HTMLResponse(
@@ -346,20 +420,21 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
     # server always sends a complete catalog even if disk sizes match.
     catalog_epoch = secrets.token_bytes(16)
 
-    @app.get("/api/catalog")
-    def get_catalog(response: Response, known: str = "") -> dict:
-        response.headers["Cache-Control"] = "no-store"
+    @route("GET", "/api/catalog")
+    def get_catalog(known: str = "") -> JSONResponse:
         status, unused = weights.inventory()
         state = json.dumps([status, unused]).encode()
         tag = hashlib.blake2b(state, salt=catalog_epoch, digest_size=16).hexdigest()
         if known == tag:
-            return {"revision": tag}
-        data = catalog.public()
-        for model_id, state in status.items():
-            data["models"][model_id].update(state)
-        return data | {"formats": list(media.FORMATS), "unused": unused, "revision": tag}
+            data = {"revision": tag}
+        else:
+            data = catalog.public()
+            for model_id, state in status.items():
+                data["models"][model_id].update(state)
+            data |= {"formats": list(media.FORMATS), "unused": unused, "revision": tag}
+        return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
-    @app.get("/api/system")
+    @route("GET", "/api/system")
     def system() -> dict:
         device, fatal = store().worker_status()
         return {
@@ -369,11 +444,11 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
             "data_dir": str(paths.data_root()),
         }
 
-    @app.get("/api/state")
+    @route("GET", "/api/state")
     def state() -> dict:
         return snapshot()
 
-    @app.get("/api/events")
+    @route("GET", "/api/events")
     async def events(
         request: Request, compact: bool = False, compact_offers: bool = False, compact_progress: bool = False
     ) -> StreamingResponse:
@@ -430,7 +505,7 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
             stream(), media_type="text/event-stream", headers={"Cache-Control": "no-store"}
         )
 
-    @app.post("/api/jobs", dependencies=[Depends(guard)])
+    @route("POST", "/api/jobs", guarded=True)
     async def create_jobs(request: Request, receipt: bool = False) -> dict:
         # The app follows the first submitted job. Its event stream delivers
         # all the records, so don't also retain and serialize them here.
@@ -493,20 +568,20 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
         lossless = path.parent / "lossless" / f"{path.stem}.flac"
         return job, lossless if lossless.is_file() else path
 
-    @app.post("/api/scan", dependencies=[Depends(guard)])
+    @route("POST", "/api/scan", guarded=True)
     async def scan_paths(request: Request) -> dict:
         found = await asyncio.to_thread(scan, (await _body(request)).get("paths") or [])
         return {"paths": [str(p) for p in found]}
 
-    @app.delete("/api/jobs", dependencies=[Depends(guard)])
+    @route("DELETE", "/api/jobs", guarded=True)
     def clear_jobs() -> dict:
         return {"deleted": store().clear_finished()}
 
-    @app.get("/api/jobs/{job_id}")
+    @route("GET", "/api/jobs/{job_id}")
     def get_job(job_id: str) -> dict:
         return record(job_id)
 
-    @app.get("/api/jobs/{job_id}/log")
+    @route("GET", "/api/jobs/{job_id}/log")
     def get_log(job_id: str) -> dict:
         record(job_id)
         log = store().job_dir(job_id) / "error.log"
@@ -514,12 +589,12 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
             raise HTTPException(404, "This job left no error log")
         return {"log": log.read_text(encoding="utf-8", errors="replace")}
 
-    @app.post("/api/jobs/{job_id}/cancel", dependencies=[Depends(guard)])
+    @route("POST", "/api/jobs/{job_id}/cancel", guarded=True)
     def cancel_job(job_id: str) -> dict:
         record(job_id)
         return {"cancelled": store().cancel(job_id)}
 
-    @app.post("/api/jobs/{job_id}/retry", dependencies=[Depends(guard)])
+    @route("POST", "/api/jobs/{job_id}/retry", guarded=True)
     def retry_job(job_id: str) -> dict:
         record(job_id)
         try:
@@ -527,7 +602,7 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
         except (FileNotFoundError, RuntimeError) as exc:
             raise HTTPException(409, str(exc)) from None
 
-    @app.delete("/api/jobs/{job_id}", dependencies=[Depends(guard)])
+    @route("DELETE", "/api/jobs/{job_id}", guarded=True)
     def delete_job(job_id: str) -> dict:
         record(job_id)
         try:
@@ -536,7 +611,7 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
             raise HTTPException(409, str(exc)) from None
         return {"deleted": job_id}
 
-    @app.get("/api/jobs/{job_id}/stems/{stem}")
+    @route("GET", "/api/jobs/{job_id}/stems/{stem}")
     def get_stem(job_id: str, stem: str, download: bool = False, preview: bool = False) -> FileResponse:
         job, path = output(job_id, stem)
         response = _PreviewResponse if preview and not download else FileResponse
@@ -547,7 +622,7 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
             content_disposition_type="attachment" if download else "inline",
         )
 
-    @app.get("/api/jobs/{job_id}/mixdown")
+    @route("GET", "/api/jobs/{job_id}/mixdown")
     def get_mixdown(job_id: str, gains: str = "") -> FileResponse:
         job = record(job_id)
         levels = {}
@@ -591,12 +666,12 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
             raise HTTPException(404, "This job kept no copy of the original")
         return path
 
-    @app.get("/api/jobs/{job_id}/original")
+    @route("GET", "/api/jobs/{job_id}/original")
     def get_original(job_id: str, preview: bool = False) -> FileResponse:
         response = _PreviewResponse if preview else FileResponse
         return response(original(job_id), media_type="audio/flac")
 
-    @app.get("/api/jobs/{job_id}/peaks/{stem}")
+    @route("GET", "/api/jobs/{job_id}/peaks/{stem}")
     def get_peaks(job_id: str, stem: str, request: Request) -> Response:
         if stem == "original":
             original(job_id)
@@ -624,7 +699,7 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
         _zip_stems(plan, store().job_dir(job_id), record(job_id))
         return plan
 
-    @app.get("/api/jobs/{job_id}/zip")
+    @route("GET", "/api/jobs/{job_id}/zip")
     def get_zip(job_id: str, request: Request, stream: bool = False) -> Response:
         job = record(job_id)
         if job["status"] != "done":
@@ -643,7 +718,7 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
         _stem_archive(folder, job)
         return response
 
-    @app.post("/api/jobs/{job_id}/export", dependencies=[Depends(guard)])
+    @route("POST", "/api/jobs/{job_id}/export", guarded=True)
     async def export_job(job_id: str, request: Request) -> dict:
         folder = Path((await _body(request)).get("folder") or "")
         targets = await asyncio.to_thread(export_to, record(job_id), folder)
@@ -666,7 +741,7 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
         except OSError as exc:
             raise HTTPException(500, f"Could not export {job['name']}: {exc.strerror or exc}") from exc
 
-    @app.post("/api/export", dependencies=[Depends(guard)])
+    @route("POST", "/api/export", guarded=True)
     async def export_finished(request: Request, receipt: bool = False) -> dict:
         folder = Path((await _body(request)).get("folder") or "")
         finished = store().export_jobs()
@@ -684,7 +759,7 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
 
         return await asyncio.to_thread(export_all)
 
-    @app.post("/api/jobs/{job_id}/reveal", dependencies=[Depends(guard)])
+    @route("POST", "/api/jobs/{job_id}/reveal", guarded=True)
     def reveal_job(job_id: str) -> dict:
         job = record(job_id)
         folder = store().job_dir(job_id)
@@ -692,7 +767,7 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
         _reveal(folder / first if first else folder)
         return {"revealed": str(folder)}
 
-    @app.post("/api/focus", dependencies=[Depends(guard)])
+    @route("POST", "/api/focus", guarded=True)
     async def focus(request: Request) -> dict:
         await asyncio.to_thread(focus_with, (await _body(request)).get("paths") or [])
         return {"focused": True}
@@ -703,23 +778,23 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
         if files:
             app.state.open_files(files)
 
-    @app.delete("/api/models/unused", dependencies=[Depends(guard)])
+    @route("DELETE", "/api/models/unused", guarded=True)
     def delete_unused() -> dict:
         return {"freed": weights.remove_unused()}
 
-    @app.post("/api/models/{model_id}/download", dependencies=[Depends(guard)])
+    @route("POST", "/api/models/{model_id}/download", guarded=True)
     def download_model(model_id: str) -> dict:
         if model_id not in catalog.MODELS:
             raise HTTPException(404, "No such model")
         store().download(model_id)
         return {"queued": model_id}
 
-    @app.post("/api/models/{model_id}/cancel", dependencies=[Depends(guard)])
+    @route("POST", "/api/models/{model_id}/cancel", guarded=True)
     def cancel_model(model_id: str) -> dict:
         store().cancel_download(model_id)
         return {"cancelled": model_id}
 
-    @app.delete("/api/models/{model_id}", dependencies=[Depends(guard)])
+    @route("DELETE", "/api/models/{model_id}", guarded=True)
     def delete_model(model_id: str) -> dict:
         model = catalog.MODELS.get(model_id)
         if model is None:
@@ -727,11 +802,11 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
         weights.remove(model)
         return {"deleted": model_id}
 
-    @app.get("/api/update")
+    @route("GET", "/api/update")
     def get_update() -> dict:
         return holder["updates"].snapshot()
 
-    @app.post("/api/update", dependencies=[Depends(guard)])
+    @route("POST", "/api/update", guarded=True)
     def install_update() -> dict:
         if store().busy():
             raise HTTPException(409, "Finish or cancel the queue first, then install the update")
@@ -743,7 +818,7 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
         threading.Timer(0.5, app.state.quit).start()
         return {"installing": holder["updates"].snapshot()["version"]}
 
-    app.mount("/", FreshStaticFiles(directory=paths.web_dir()), name="web")
+    app.router.routes.append(Mount("/", FreshStaticFiles(directory=paths.web_dir()), name="web"))
     return app
 
 

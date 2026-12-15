@@ -12,7 +12,7 @@ dependencies = [
     "audioread>=3",
     "numpy>=2",
     "soundfile>=0.13",
-    "fastapi>=0.115",
+    "starlette>=1.0",
     "uvicorn>=0.34",
     "python-multipart>=0.0.20",
 ]

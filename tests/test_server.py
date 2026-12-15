@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 import soundfile as sf
 from conftest import wait_for
-from fastapi.testclient import TestClient
+from starlette.testclient import TestClient
 
 from split import server
 from split.jobs import _compact_jobs
@@ -142,6 +142,20 @@ def test_mutations_need_the_token(client, tmp_path):
     assert client.post("/api/jobs", json=body).status_code == 403
     assert client.post("/api/jobs", json=body, headers={"x-split-token": "nope"}).status_code == 403
     assert client.delete("/api/models/deux").status_code == 403
+
+
+def test_errors_and_query_flags_keep_their_shape(client):
+    # The token is checked before anything else, then flags, then the handler itself.
+    assert client.post("/api/jobs/x/cancel?receipt=maybe").status_code == 403
+    bad = client.get("/api/jobs/x/stems/vocals?download=maybe")
+    assert bad.status_code == 422 and bad.json() == {"detail": "download must be true or false"}
+    for flag in ("YES", "on", "T", "1", "off", "No", "f", "0"):
+        missing = client.get(f"/api/jobs/x/stems/vocals?download={flag}")
+        assert missing.status_code == 404 and missing.json() == {"detail": "No such job"}
+    assert client.get("/no-such-file.js").json() == {"detail": "Not Found"}
+    wrong = client.put("/api/jobs")
+    assert wrong.status_code == 405 and wrong.json() == {"detail": "Method Not Allowed"}
+    assert client.get("/api/catalog").headers["cache-control"] == "no-store"
 
 
 def test_catalog_lists_tasks_models_and_download_state(client):
