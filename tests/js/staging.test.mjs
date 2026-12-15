@@ -122,7 +122,9 @@ test("queue updates leave rows attached, evict deleted IDs and preserve survivin
     replaceChildren(...items) { replaced++; this.children = items; },
     set innerHTML(html) { assert.match(html, /jobs-empty/); this.children = []; },
   };
-  const create = (id) => ({ row: { id, number: ++created } });
+  const create = (id) => ({
+    row: { id, number: ++created, remove() { list.children.splice(list.children.indexOf(this), 1); } },
+  });
   const fill = (entry, job) => { entry.row.name = job.name; };
   const render = (...jobs) => syncJobRows(list, rows, jobs, create, fill);
   const a = { id: "a", name: "same" }, b = { id: "b", name: "same" }, c = { id: "c", name: "new" };
@@ -146,6 +148,35 @@ test("queue updates leave rows attached, evict deleted IDs and preserve survivin
   assert.equal(rows.size, 0);
   render(b);
   assert.notEqual(list.children[0], second);
+});
+
+test("deleting jobs keeps surviving controls attached unless their order changes", () => {
+  const rows = new Map(), removed = [];
+  let replaced = 0;
+  const list = {
+    children: [],
+    replaceChildren(...items) { replaced++; this.children = items; },
+  };
+  const create = (id) => ({
+    row: { id, remove() { removed.push(id); list.children.splice(list.children.indexOf(this), 1); } },
+  });
+  const render = (...ids) => {
+    syncJobRows(list, rows, ids.map((id) => ({ id })), create, () => {});
+    assert.deepEqual(list.children.map((row) => row.id), ids);
+    assert.deepEqual([...rows.keys()].sort(), [...ids].sort());
+  };
+  render("a", "b", "c", "d", "e", "f");
+  const kept = rows.get("b");
+  render("a", "b", "d", "e", "f");
+  render("b", "d", "e");
+  assert.deepEqual(removed, ["c", "a", "f"]);
+  assert.equal(replaced, 1);
+  assert.equal(rows.get("b"), kept);
+  render("e", "b");
+  assert.equal(replaced, 2);
+  render("new", "b");
+  assert.equal(replaced, 3);
+  assert.equal(rows.get("b"), kept);
 });
 
 test("adding jobs at one end preserves attached controls; mixed insertions or reorders rebuild", () => {

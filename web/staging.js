@@ -199,7 +199,15 @@ export function syncJobRows(list, jobRows, jobs, create, fill) {
   // Every current job is now present. Extra rows must belong to deleted jobs.
   if (jobRows.size > jobs.length) {
     const live = new Set(jobs.map((j) => j.id));
-    for (const id of jobRows.keys()) if (!live.has(id)) jobRows.delete(id);
+    // With no new rows, remove just the expired entries. Keep focus and
+    // layout on the survivors unless the snapshot also changed their order.
+    const shrinking = jobRows.size === children.length;
+    for (const id of jobRows.keys()) {
+      if (live.has(id)) continue;
+      if (shrinking) jobRows.get(id).row.remove();
+      jobRows.delete(id);
+    }
+    if (shrinking && jobs.every((job, i) => children[i] === jobRows.get(job.id).row)) return;
   }
   if (reorder) {
     if (jobs.length > children.length && extendJobRows(list, jobRows, jobs)) return;
