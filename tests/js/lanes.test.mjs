@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { drawWave, formatTime, observeLanes, removeLanes, revealPlayed, rulerRenderer, rulerTicks, TimelineDrag } from "../../web/lanes.js";
+import { drawLaneWave, drawWave, formatTime, observeLanes, removeLanes, revealPlayed, rulerRenderer, rulerTicks, TimelineDrag } from "../../web/lanes.js";
 
 test("times read as minutes and seconds", () => {
   assert.equal(formatTime(0), "0:00");
@@ -170,6 +170,23 @@ test("closing a session releases both waveform bitmaps before detaching each lan
   assert.deepEqual(removed, [["vocals", 0, 0], ["bass", 0, 0]]);
 });
 
+test("blank lanes need no bitmaps while loading, on resize or after a seek", () => {
+  for (const peaks of [null, { peak: [], rms: [] }]) {
+    const lane = { dim: waveCanvas(), lit: waveCanvas(), peaks };
+    const session = { lanes: [lane] };
+    const noColor = () => assert.fail("no colors needed until the waveform is ready");
+    drawLaneWave(lane, session.playedLayer, noColor);
+    revealPlayed(session, 50, noColor);
+    drawLaneWave(lane, session.playedLayer, noColor);
+    assert.equal(lane.dim.width, undefined);
+    assert.equal(lane.lit.width, undefined);
+    lane.peaks = { peak: [1], rms: [0.2] };
+    drawLaneWave(lane, session.playedLayer, () => "#abc");
+    assert.equal(lane.dim.pen.paths.length, 2);
+    assert.equal(lane.lit.pen.paths.length, 2);
+  }
+});
+
 test("the first seek or play reveals ready waveforms once, even when some arrive late", () => {
   const peaks = { peak: [1, 0.1], rms: [0.2, 0.05] };
   const makeLane = (stem, peaks) => ({ stem, peaks, dim: waveCanvas(), lit: waveCanvas() });
@@ -186,7 +203,7 @@ test("the first seek or play reveals ready waveforms once, even when some arrive
   assert.equal(first.dim.width, undefined);
   assert.equal(late.lit.width, undefined);
   late.peaks = peaks;
-  drawWave(late.dim, late.peaks, colorOf(late.stem), 0.32, session.playedLayer ? late.lit : null);
+  drawLaneWave(late, session.playedLayer, colorOf);
   assert.deepEqual(late.lit.pen.paths, first.lit.pen.paths);
   assert.equal(late.lit.pen.fillStyle, "#eef");
   for (const progress of [90, 0, 1]) revealPlayed(session, progress, colorOf);

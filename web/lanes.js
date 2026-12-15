@@ -75,6 +75,13 @@ export function drawWave(canvas, peaks, color, strength = 1, playedCanvas = null
   }
 }
 
+// A lane starts blank and receives one waveform. ResizeObserver can
+// run first, or a file can be missing. Don't allocate empty bitmaps.
+export function drawLaneWave(lane, playedLayer, colorOf) {
+  if (!lane.peaks?.peak?.length) return;
+  drawWave(lane.dim, lane.peaks, colorOf(lane.stem), 0.32, playedLayer ? lane.lit : null);
+}
+
 // The played canvases are fully clipped at the start. Give them backing
 // stores only at the first positive position (including a paused seek).
 // Later waveform arrivals, theme changes and resizes repaint both layers.
@@ -82,7 +89,7 @@ export function revealPlayed(session, played, colorOf) {
   if (session.playedLayer || !(played > 0)) return;
   session.playedLayer = true;
   for (const lane of session.lanes) {
-    if (!lane.peaks) continue;
+    if (!lane.peaks?.peak?.length) continue;
     try {
       drawWave(lane.lit, lane.peaks, colorOf(lane.stem));
     } catch (error) {

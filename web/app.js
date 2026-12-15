@@ -1,5 +1,5 @@
 import { api, catalogUpdates, exportSession, native, subscribe, takeOffer, waveform, whenNative } from "./api.js";
-import { drawWave, formatTime, observeLanes, playbackFrames, removeLanes, revealPlayed, rulerRenderer, TimelineDrag } from "./lanes.js";
+import { drawLaneWave, formatTime, observeLanes, playbackFrames, removeLanes, revealPlayed, rulerRenderer, TimelineDrag } from "./lanes.js";
 import { Mixer } from "./mixer.js";
 import { StagedList, bindJobRows, downloading, queueProgress, queueRetries, stepsForStems, syncJobRows, syncModelRows, updateJobBar, updateTaskLabel } from "./staging.js";
 
@@ -732,7 +732,7 @@ async function openSession(job, freshPreview) {
       level: node.querySelector(".ladder span"),
     };
     lane.draw = () => {
-      drawWave(lane.dim, lane.peaks, colorOf(stem), 0.32, session.playedLayer ? lane.lit : null);
+      drawLaneWave(lane, session.playedLayer, colorOf);
       lane.level.style.setProperty("--ladder-h", `${lane.ladder.clientHeight}px`);
     };
     wireLane(lane);
