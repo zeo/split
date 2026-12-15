@@ -349,9 +349,7 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
     @app.get("/api/catalog")
     def get_catalog(response: Response, known: str = "") -> dict:
         response.headers["Cache-Control"] = "no-store"
-        status = weights.status()
-        leftovers = weights.unused()
-        unused = {"count": len(leftovers), "size": sum(p.stat().st_size for p in leftovers)}
+        status, unused = weights.inventory()
         state = json.dumps([status, unused]).encode()
         tag = hashlib.blake2b(state, salt=catalog_epoch, digest_size=16).hexdigest()
         if known == tag:

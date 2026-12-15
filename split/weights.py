@@ -20,6 +20,7 @@ from . import paths
 from .catalog import MODELS, Model, WeightFile, file_names
 
 USER_AGENT = "split-stem-separator"
+_LEDGER_NAME = "verified.json"
 CHUNK = 1 << 20
 DIRECT_CHECK_LIMIT = 8 << 10  # every pinned config fits in one small read
 ATTEMPTS = 4
@@ -48,6 +49,10 @@ def status() -> dict[str, dict]:
         path = folder / name
         return path.stat().st_size if path.is_file() else None
 
+    return _report(disk_size)
+
+
+def _report(disk_size: Callable[[str], int | None]) -> dict[str, dict]:
     report = {}
     for model in MODELS.values():
         size = model.size
@@ -111,11 +116,52 @@ def _claim(file: WeightFile) -> Iterator[None]:
                 fcntl.flock(handle, fcntl.LOCK_UN)
 
 
+def _kept_names() -> set[str]:
+    names = file_names()
+    return names | {_LEDGER_NAME} | {f"{name}.{tail}" for name in names for tail in ("part", "lock")}
+
+
 def unused() -> list[Path]:
     """Files in the models folder that no catalog model names: older checkpoints and caches."""
-    names = file_names()
-    keep = names | {_ledger_path().name} | {f"{name}.{tail}" for name in names for tail in ("part", "lock")}
+    keep = _kept_names()
     return sorted(p for p in paths.models_dir().iterdir() if p.name not in keep and p.is_file())
+
+
+def inventory() -> tuple[dict[str, dict], dict[str, int]]:
+    """One live, display-only directory scan for both model sizes and leftovers."""
+    folder = paths.models_dir()
+    keep = _kept_names()
+    spellings = None
+    sizes = {}
+    count = total = 0
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            name = entry.name
+            if name in keep and (name.endswith(".lock") or name == _LEDGER_NAME):
+                continue
+            try:
+                info = entry.stat()
+            except OSError:
+                # Match Path.is_file for broken links and disappearing partials.
+                path = Path(entry.path)
+                if not path.is_file():
+                    continue
+                info = path.stat()
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            if name in keep:
+                sizes[name] = info.st_size
+            else:
+                count += 1
+                total += info.st_size
+                # Preserve exact leftover names. For the model status only,
+                # let the filesystem decide if a different spelling is an alias.
+                if spellings is None:
+                    spellings = {item.casefold(): item for item in keep}
+                canonical = spellings.get(name.casefold())
+                if canonical and canonical not in sizes and (folder / canonical).is_file():
+                    sizes[canonical] = (folder / canonical).stat().st_size
+    return _report(sizes.get), {"count": count, "size": total}
 
 
 def remove_unused() -> int:
@@ -250,7 +296,7 @@ def _sha256(path: Path):
 
 
 def _ledger_path() -> Path:
-    return paths.models_dir() / "verified.json"
+    return paths.models_dir() / _LEDGER_NAME
 
 
 def _ledger() -> dict[str, list]:

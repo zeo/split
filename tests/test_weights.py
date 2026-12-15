@@ -398,3 +398,57 @@ def test_large_download_keeps_read_only_response_support(monkeypatch):
         read = io.BytesIO(PAYLOAD).read
 
     assert b"".join(weights._download_chunks(ReadOnly(), len(PAYLOAD))) == PAYLOAD
+
+
+def test_inventory_checks_live_sizes_and_leftovers_with_one_scan(monkeypatch):
+    folder = weights.paths.models_dir()
+    file = pinned()
+    model = catalog.Model("tiny", "Tiny", "me", "roformer", (file,), {"vocals": "vocals"}, "MIT", "https://x")
+    monkeypatch.setattr(weights, "MODELS", {"tiny": model})
+    monkeypatch.setattr(weights, "file_names", lambda: {file.name})
+    (folder / "folder").mkdir()
+    (folder / "tiny.ckpt.lock").touch()
+    (folder / "verified.json").write_text("{}")
+    (folder / "unused.lock").write_bytes(b"old")
+    part = part_of(file)
+    part.write_bytes(PAYLOAD + b"extra")
+    scans = []
+    scan = weights.os.scandir
+
+    def track(path):
+        scans.append(path)
+        return scan(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(weights.os, "scandir", track)
+        report, unused = weights.inventory()
+    assert scans == [folder]
+    assert report == weights.status()
+    assert unused == {"count": 1, "size": 3}
+    assert not report["tiny"]["present"] and report["tiny"]["stored"] == len(PAYLOAD)
+    part.replace(folder / file.name)
+    (folder / file.name).write_bytes(bytes(len(PAYLOAD)))
+    assert weights.inventory()[0]["tiny"]["present"]
+    # A display-only size match must not mark a same-length corrupt file trusted.
+    assert not weights._trusted(file)
+    (folder / file.name).unlink()
+    (folder / file.name.upper()).write_bytes(PAYLOAD)
+    report, unused = weights.inventory()
+    assert report == weights.status()
+    assert unused == {"count": 2, "size": 3 + len(PAYLOAD)}
+
+
+def test_inventory_matches_regular_files_and_broken_links():
+    folder = weights.paths.models_dir()
+    item = folder / "leftover"
+    item.write_bytes(b"data")
+    try:
+        (folder / "link").symlink_to(item)
+        (folder / "broken").symlink_to(folder / "missing")
+        (folder / "cycle").symlink_to(folder / "cycle")
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    report, unused = weights.inventory()
+    assert report == weights.status()
+    leftovers = weights.unused()
+    assert unused == {"count": len(leftovers), "size": sum(p.stat().st_size for p in leftovers)}
