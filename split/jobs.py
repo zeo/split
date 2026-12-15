@@ -143,6 +143,7 @@ class Jobs:
         self.prefetching: set[str] = set()
         self._stopping = False
         self.session_started = _now()
+        self._oldest_created = float("-inf")  # establish a lower bound on the first sweep
         self._load()
         self._thread = threading.Thread(target=self._loop, name="split-supervisor", daemon=True)
 
@@ -245,6 +246,7 @@ class Jobs:
                         upload.unlink(missing_ok=True)
                 raise
             self.records[record["id"]] = record
+            self._oldest_created = min(self._oldest_created, record["created"])
             self.pending.append(("job", record["id"]))
             self._changed()
         return dict(record)
@@ -365,6 +367,11 @@ class Jobs:
                 },
             }
 
+    def worker_status(self) -> tuple[dict | None, dict | None]:
+        """Get just the worker state for /api/system, independent of queue length."""
+        with self.lock:
+            return self.supervisor.device, self.supervisor.fatal
+
     def snapshot(self, previous: dict[tuple[str, str], int] | None = None) -> dict:
         with self.lock:
             return {
@@ -386,6 +393,10 @@ class Jobs:
         """Drop finished jobs older than a week; at startup also trim earlier sessions to the newest few."""
         now = now or _now()
         with self.lock:
+            # Unless trimming an earlier session, no job could have expired
+            # while even the oldest record is younger than the retention limit.
+            if not startup and now - self._oldest_created <= KEEP_DAYS * 86400:
+                return 0
             finished = sorted(
                 (r for r in self.records.values() if r["status"] in FINISHED),
                 key=lambda r: r["created"],
@@ -399,6 +410,7 @@ class Jobs:
             ]
             for record in doomed:
                 del self.records[record["id"]]
+            self._oldest_created = min((r["created"] for r in self.records.values()), default=now)
             if doomed:
                 self._changed()
         for record in doomed:

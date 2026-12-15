@@ -361,11 +361,11 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
 
     @app.get("/api/system")
     def system() -> dict:
-        snapshot = store().snapshot()
+        device, fatal = store().worker_status()
         return {
             "version": __version__,
-            "device": snapshot["device"],
-            "fatal": snapshot["fatal"],
+            "device": device,
+            "fatal": fatal,
             "data_dir": str(paths.data_root()),
         }
 

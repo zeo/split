@@ -477,3 +477,47 @@ def test_submit_cannot_replace_an_existing_job_directory(make_jobs, tmp_path, mo
     assert metadata.read_bytes() == previous
     assert jobs.list() == [first]
     assert list(jobs.pending) == [("job", first["id"])]
+
+
+def test_sweep_skips_young_history_but_expires_jobs_after_clock_changes(make_jobs, tmp_path, monkeypatch):
+    from split import jobs as module
+
+    now = 2_000_000.0
+    monkeypatch.setattr(module, "_now", lambda: now)
+    jobs = make_jobs()
+    first = jobs.submit(spec(tmp_path / "old.wav"))
+    assert jobs.cancel(first["id"])
+    assert jobs.sweep(startup=True) == 0
+    now += module.KEEP_DAYS * 86400
+
+    class NoScan(dict):
+        def values(self):
+            pytest.fail("nothing can have expired yet")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(jobs, "records", NoScan(jobs.records))
+        assert jobs.sweep() == 0  # exactly one week is retained
+    active = jobs.submit(spec(tmp_path / "active.wav"))
+    now += 1
+    assert jobs.sweep() == 1
+    assert jobs.get(first["id"]) is None
+    assert jobs.get(active["id"]) == active
+
+    # A clock rollback can put a newly submitted job before the last lower bound.
+    present = now
+    now -= module.KEEP_DAYS * 86400 + 1
+    earlier = jobs.submit(spec(tmp_path / "earlier.wav"))
+    now = present
+    assert jobs.sweep() == 0  # never discard an active job
+    assert jobs.cancel(earlier["id"])
+    assert jobs.sweep() == 1
+    assert jobs.list() == [active]
+
+
+def test_first_sweep_handles_loaded_records_even_before_start(make_jobs, tmp_path):
+    jobs = make_jobs()
+    job = jobs.submit(spec(tmp_path / "old.wav"))
+    assert jobs.cancel(job["id"])
+    later = make_jobs(root=jobs.root)
+    assert later.sweep(now=job["created"] + 30 * 86400) == 1
+    assert later.list() == []

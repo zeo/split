@@ -1032,3 +1032,18 @@ def test_failed_metadata_drops_only_the_unqueued_upload(make_jobs, monkeypatch):
         next_job = authed(client, "POST", "/api/jobs", data={"task": "vocals"}, files=files[1:]).json()
         assert len(jobs.pending) == 2
         assert Path(next_job["jobs"][0]["source"]).read_bytes() == b"second"
+
+
+def test_system_reads_live_worker_status_without_copying_the_queue(make_jobs, monkeypatch):
+    jobs = make_jobs()
+    monkeypatch.setattr(jobs, "start", lambda: None)
+    monkeypatch.setattr(jobs, "snapshot", lambda *_: pytest.fail("system does not need the queue"))
+    with TestClient(create_app(jobs=jobs, token=TOKEN), base_url="http://127.0.0.1") as client:
+        before = client.get("/api/system").json()
+        assert set(before) == {"version", "device", "fatal", "data_dir"}
+        assert before["device"] is None and before["fatal"] is None
+        jobs._note({"type": "ready", "device": {"kind": "cpu"}})
+        assert client.get("/api/system").json() == before | {"device": {"kind": "cpu"}}
+        fatal = {"type": "fatal", "message": "worker unavailable"}
+        jobs._note(fatal)
+        assert client.get("/api/system").json() == before | {"device": {"kind": "cpu"}, "fatal": fatal}
