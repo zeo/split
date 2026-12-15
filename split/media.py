@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import subprocess
@@ -275,7 +276,7 @@ def _gain(loudest: float) -> float:
     return min(1.0, CEILING / loudest) if loudest else 1.0
 
 
-def _waveform_levels(track: sf.SoundFile, buckets: int) -> np.ndarray:
+def _waveform_levels(track: sf.SoundFile, buckets: int, *, measure: bool) -> tuple[np.ndarray, float]:
     np, _ = _audio_modules()
 
     per_bucket = max(1, -(-track.frames // buckets))
@@ -283,6 +284,7 @@ def _waveform_levels(track: sf.SoundFile, buckets: int) -> np.ndarray:
     levels = np.empty((2, size), dtype="float64")
     peak, rms = levels
     pos = 0
+    loudest = 0.0
 
     def reduce_rows(rows: np.ndarray) -> None:
         nonlocal pos
@@ -294,8 +296,10 @@ def _waveform_levels(track: sf.SoundFile, buckets: int) -> np.ndarray:
         rms[pos:end] = np.sqrt(rows.mean(axis=1))
         pos = end
 
-    # Read whole buckets, with at most 128 KiB of input unless one bucket needs more.
-    count = max(1, PEAK_READ_SAMPLES // (track.channels * per_bucket))
+    # The combined scan runs one file at a time: use up to 256 KiB of input,
+    # 128 KiB for standalone previews, unless one bucket itself needs more.
+    samples = PEAK_READ_SAMPLES * 2 if measure else PEAK_READ_SAMPLES
+    count = max(1, samples // (track.channels * per_bucket))
     buffer = np.empty((min(track.frames, count * per_bucket), track.channels), dtype="float32")
     # Mono can use the input itself; stereo is the common model-output path.
     scratch = buffer[:, 0] if track.channels == 1 else np.empty(len(buffer), dtype="float32")
@@ -308,6 +312,9 @@ def _waveform_levels(track: sf.SoundFile, buckets: int) -> np.ndarray:
             mono *= 0.5
         elif track.channels > 2:
             block.mean(axis=1, out=mono)
+        # Measure the original channels, not their (possibly cancelling) average.
+        if measure and frames:
+            loudest = np.maximum(loudest, np.abs(block, out=block).max())
         end = frames - frames % per_bucket
         if end:
             reduce_rows(mono[:end].reshape(-1, per_bucket))
@@ -315,16 +322,19 @@ def _waveform_levels(track: sf.SoundFile, buckets: int) -> np.ndarray:
             reduce_rows(mono[end:].reshape(1, -1))  # don't dilute the final partial bucket
         if frames < len(buffer):
             break
-    return levels[:, :pos]
+    return levels[:, :pos], float(loudest)
 
 
-def peaks(wav: Path, buckets: int = PEAK_BUCKETS) -> dict:
-    """Per-bucket peak and RMS of the channel average, for drawing waveforms."""
+def _analyse(wav: Path, buckets: int, *, measure: bool) -> tuple[float, np.ndarray, float]:
     _, sf = _audio_modules()
-
     with sf.SoundFile(wav) as track:
-        levels = _waveform_levels(track, buckets)
+        levels, loudest = _waveform_levels(track, buckets, measure=measure)
         duration = track.frames / track.samplerate
+    # Preserve the original 2**18-frame NaN reduction boundaries.
+    return duration, levels, peak(wav) if math.isnan(loudest) else loudest
+
+
+def _preview(duration: float, levels: np.ndarray) -> dict:
     # Every float32 times 10,000 is exact in float64, so ties round to even just
     # as in round(float(value), 4). Rounding float32 directly loses that property.
     levels.round(4, out=levels)
@@ -332,5 +342,24 @@ def peaks(wav: Path, buckets: int = PEAK_BUCKETS) -> dict:
     return {"duration": duration, "peak": peak, "rms": rms}
 
 
-def write_peaks(wav: Path, dest: Path) -> None:
-    dest.write_text(json.dumps(peaks(wav)))
+def peaks(wav: Path, buckets: int = PEAK_BUCKETS) -> dict:
+    """Per-bucket peak and RMS of the channel average, for drawing waveforms."""
+    duration, levels, _ = _analyse(wav, buckets, measure=False)
+    return _preview(duration, levels)
+
+
+def write_peaks(wav: Path, dest: Path, *, preview: tuple[float, np.ndarray] | None = None) -> None:
+    """Reuse the levels from the trim scan when available."""
+    data = peaks(wav) if preview is None else _preview(*preview)
+    dest.write_text(json.dumps(data))
+
+
+def waveform_gain(wavs: dict[str, Path]) -> tuple[float, dict[str, tuple[float, np.ndarray]]]:
+    """Collect compact preview levels during the shared trim scan; serialize after each encode."""
+    previews = {}
+    maxima = []
+    for key, wav in wavs.items():
+        duration, levels, loudest = _analyse(wav, PEAK_BUCKETS, measure=True)
+        previews[key] = duration, levels
+        maxima.append(loudest)
+    return _gain(max(maxima, default=0.0)), previews

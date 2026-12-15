@@ -566,8 +566,6 @@ class Runner:
                 sources[stem] = work / f"{stem}.wav"
                 media.mix(parts, sources[stem])
         keep_original = request.get("original", True)
-        # the original shares the trim, so it has to fit under the ceiling too
-        gain = media.shared_gain([*sources.values(), *([mix] if keep_original else [])])
         outputs = {stem: f"{stem}.{fmt}" for stem in sources}
         writes = {stem: (wav, outputs[stem], fmt) for stem, wav in sources.items()}
         original = None
@@ -575,6 +573,12 @@ class Runner:
             # the mix at the same trim, so switching to it in the player is level-matched and sample-aligned
             original = ORIGINAL
             writes["original"] = (mix, original, "flac")
+        # The original shares the trim. Measure all channels during the waveform
+        # scan instead of reading each input twice. Serialize previews after encoding.
+        if peaks_dir is not None:
+            gain, previews = media.waveform_gain({key: wav for key, (wav, _, _) in writes.items()})
+        else:
+            gain = media.shared_gain([wav for wav, _, _ in writes.values()])
         # chaining an mp3 stem into another job reads this copy, so it is not encoded lossy twice
         lossless = job_dir / "lossless" if fmt == "mp3" and request.get("lossless", True) else None
         if lossless:
@@ -585,7 +589,7 @@ class Runner:
             if lossless and key in outputs:
                 media.encode(wav, lossless / f"{key}.flac", "flac", source, gain)
             if peaks_dir is not None:
-                media.write_peaks(wav, peaks_dir / f"{key}.json")
+                media.write_peaks(wav, peaks_dir / f"{key}.json", preview=previews[key])
             return key
 
         # each encode is its own single-threaded ffmpeg, so running them side by side cuts mp3 and flac most

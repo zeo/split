@@ -653,3 +653,20 @@ def test_loading_trusts_the_fetched_files_and_never_downloads(tmp_path):
     (tmp_path / model.files[0].name).unlink()
     with pytest.raises(FileNotFoundError):
         separator.download_model_files(model.load_name)
+
+
+@needs_ffmpeg
+def test_preview_is_not_published_if_its_encode_fails(tmp_path, monkeypatch):
+    runner = fake_runner(monkeypatch)
+    source = song(tmp_path / "in.wav", seconds=0.1)
+    job = tmp_path / "job"
+
+    def fail(*args):
+        assert not (job / "peaks" / "vocals.json").exists()
+        raise engine.media.MediaError("encode failed")
+
+    monkeypatch.setattr(engine.media, "peak", lambda *_: pytest.fail("separate gain scan"))
+    monkeypatch.setattr(engine.media, "encode", fail)
+    with pytest.raises(engine.media.MediaError, match="encode failed"):
+        separate(runner, tmp_path, source, "vocals", "best", ["vocals"], original=False)
+    assert not (job / "peaks" / "vocals.json").exists()

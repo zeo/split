@@ -414,3 +414,46 @@ def test_shared_gain_keeps_every_stem_under_the_ceiling(tmp_path):
     gain = media.shared_gain([tmp_path / "loud.wav", tmp_path / "quiet.wav"])
     assert gain == pytest.approx(media.CEILING / 1.4)
     assert media.shared_gain([tmp_path / "quiet.wav"]) == 1.0
+
+
+@pytest.mark.parametrize(("frames", "channels"), [(0, 1), (1, 1), (97, 2), (68791, 4), (441001, 2)])
+def test_waveform_gain_reads_once_and_keeps_channel_peaks(tmp_path, monkeypatch, frames, channels):
+    data = np.random.default_rng(42).uniform(-0.75, 0.75, (frames, channels)).astype("float32")
+    if frames:
+        data[-1, 0] = -1.375
+        if channels > 1:
+            data[-1, 1] = 1.375  # cancels in the preview but both channels must fit the ceiling
+    wav = tmp_path / "stem.wav"
+    sf.write(wav, data, 44100, subtype="FLOAT")
+    expected = media.shared_gain([wav])
+    preview = json.dumps(media.peaks(wav))
+    read = sf.SoundFile.buffer_read_into
+    seen = 0
+
+    def count(track, buffer, dtype):
+        nonlocal seen
+        assert buffer.nbytes <= 256 * 1024
+        n = read(track, buffer, dtype)
+        seen += n
+        return n
+
+    monkeypatch.setattr(sf.SoundFile, "buffer_read_into", count)
+    folder = tmp_path
+    gain, previews = media.waveform_gain({"stem": wav})
+    assert gain == expected
+    media.write_peaks(wav, folder / "stem.json", preview=previews["stem"])
+    assert seen == frames
+    assert (folder / "stem.json").read_text() == preview
+
+
+def test_waveform_gain_keeps_nonfinite_reduction_boundaries(tmp_path):
+    data = np.zeros(2 << 18, dtype="float32")
+    data[0] = 0.5
+    data[1 << 18] = 1.75
+    data[-1] = np.nan
+    wav = tmp_path / "stem.wav"
+    sf.write(wav, data, 44100, subtype="FLOAT")
+    gain, previews = media.waveform_gain({"stem": wav})
+    assert gain == media.shared_gain([wav]) == 1.0
+    media.write_peaks(wav, tmp_path / "stem.json", preview=previews["stem"])
+    assert (tmp_path / "stem.json").read_text() == json.dumps(media.peaks(wav))
