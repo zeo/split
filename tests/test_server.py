@@ -115,6 +115,22 @@ def test_compact_jobs_follow_reordering_transitions_and_removal():
     assert not previous
 
 
+def test_compact_jobs_forget_replaced_ids_even_when_the_length_stays_constant():
+    previous = {}
+    original = [{"id": str(i), "status": "queued"} for i in range(10)]
+    assert _compact_jobs(original, previous) == original
+    replacement = {"id": "new", "status": "done"}
+    assert _compact_jobs([replacement, *original[1:]], previous) == [replacement, *range(1, 10)]
+    assert len(previous) == 10
+    # ID 0 wasn't in the last frame. Sending its old position would
+    # make the UI show the replacement instead.
+    assert _compact_jobs([original[0], original[5]], previous) == [original[0], 5]
+    assert len(previous) == 2
+    assert _compact_jobs([original[5], original[0]], previous) == [1, 0]
+    assert _compact_jobs([], previous) == []
+    assert not previous
+
+
 def test_foreign_host_is_refused(client):
     assert client.get("/api/catalog", headers={"host": "evil.example"}).status_code == 400
 

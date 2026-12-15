@@ -14,6 +14,7 @@ import traceback
 import uuid
 from collections import deque
 from collections.abc import Callable
+from operator import itemgetter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -35,23 +36,31 @@ def _now() -> float:
     return time.time()
 
 
-def _compact_jobs(jobs: list[dict], previous: dict[tuple[str, str], int]) -> list[dict | int]:
+def _compact_jobs(jobs: list[dict], previous: dict[str, tuple[str, int]]) -> list[dict | int]:
     """Replace unchanged jobs with their positions in this stream's last snapshot."""
     # Queued and terminal records are immutable within a status. Retry gets
     # a new id. Running jobs can change between ticks, so always send them.
     rows = []
-    positions = {}
     for index, job in enumerate(jobs):
+        key = job["id"]
         status = job["status"]
-        if status == "queued" or status in FINISHED:
-            key = (job["id"], status)
-            positions[key] = index
-            if key in previous:
-                rows.append(previous[key])
+        prior = previous.get(key)
+        if prior and prior[0] == status and (status == "queued" or status in FINISHED):
+            rows.append(prior[1])
+            if prior[1] == index:
                 continue
-        rows.append(job.copy())
-    previous.clear()
-    previous.update(positions)
+        else:
+            rows.append(job.copy())
+        previous[key] = (status, index)
+    # Records have distinct IDs. Every current ID was just visited, so
+    # only deletions need a sweep to keep this connection's map bounded.
+    if len(previous) > 2 * len(jobs):
+        # A bulk clear should also release the old table's capacity.
+        previous.clear()
+        previous.update((row["id"], (row["status"], i)) for i, row in enumerate(jobs))
+    elif len(previous) > len(jobs):
+        for key in previous.keys() - map(itemgetter("id"), jobs):
+            del previous[key]
     return rows
 
 
@@ -299,7 +308,7 @@ class Jobs:
 
     def _ordered(self) -> list[dict]:
         # Live records: callers hold the lock and copy only the rows they return.
-        return sorted(self.records.values(), key=lambda r: r["created"], reverse=True)
+        return sorted(self.records.values(), key=itemgetter("created"), reverse=True)
 
     def list(self) -> list[dict]:
         with self.lock:
@@ -412,7 +421,7 @@ class Jobs:
         with self.lock:
             return self.supervisor.device, self.supervisor.fatal
 
-    def snapshot(self, previous: dict[tuple[str, str], int] | None = None) -> dict:
+    def snapshot(self, previous: dict[str, tuple[str, int]] | None = None) -> dict:
         with self.lock:
             return {
                 "version": self.version,
