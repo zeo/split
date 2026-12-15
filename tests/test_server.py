@@ -220,6 +220,102 @@ def test_stem_zip_preserves_cached_bytes_and_file_metadata(client, tmp_path):
     assert not list(folder.glob("stems.*.tmp"))
 
 
+@pytest.mark.parametrize("zip64", [False, True])
+def test_streamed_zip_shares_only_headers_and_can_resume_byte_for_byte(client, tmp_path, monkeypatch, zip64):
+    spec = {"paths": [str(song_in(tmp_path, "音楽.wav"))], "task": "band4"}
+    job = wait_for(client.jobs, authed(client, "POST", "/api/jobs", json=spec).json()["jobs"][0]["id"])
+    folder = client.jobs.job_dir(job["id"])
+    url = f"/api/jobs/{job['id']}/zip?stream=true"
+    if zip64:
+        monkeypatch.setattr(zipfile, "ZIP64_LIMIT", 16384)
+
+    def reference():
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w", zipfile.ZIP_STORED) as archive:
+            for stem, name in job["outputs"].items():
+                archive.write(folder / name, f"音楽 - {stem}.wav")
+        return data.getvalue()
+
+    lengths = [0, 1, server._ZIP_BLOCK, server._ZIP_BLOCK + 13]
+    rng = np.random.default_rng(42)
+    for name, size in zip(job["outputs"].values(), lengths, strict=True):
+        (folder / name).write_bytes(rng.bytes(size))
+    expected = reference()
+    scans = []
+    write = server._zip_stems
+
+    def track(partial, *args):
+        if isinstance(partial, server._ZipPlan):
+            scans.append(partial)
+        write(partial, *args)
+
+    monkeypatch.setattr(server, "_zip_stems", track)
+    with ThreadPoolExecutor(3) as pool:
+        downloads = list(pool.map(client.get, [url] * 3))
+    for response in [*downloads, client.get(url)]:
+        assert response.content == expected
+        assert response.headers["content-type"] == "application/zip"
+        assert "音楽 - stems.zip" in unquote(response.headers["content-disposition"])
+        assert int(response.headers["content-length"]) == len(expected)
+    assert len(scans) == 1
+    assert sum(len(p) for p in scans[0].parts.values() if isinstance(p, bytes)) == len(expected) - sum(
+        lengths
+    )
+    assert not (folder / "stems.zip").exists()
+    assert not list(folder.glob("stems.*.tmp"))
+
+    changed = folder / job["outputs"]["vocals"]
+    changed.write_bytes(b"edited")
+    expected = reference()
+    assert client.get(url).content == expected
+    assert len(scans) == 2
+    assert not (folder / "stems.zip").exists()
+    resumed = client.get(url, headers={"Range": "bytes=17-"})
+    assert resumed.status_code == 206
+    assert resumed.content == expected[17:]
+    assert (folder / "stems.zip").read_bytes() == expected
+    changed.unlink()
+    assert client.get(url).content == expected
+
+
+@pytest.mark.parametrize("changed", [b"", b"same", b"longer"])
+def test_streamed_zip_never_finishes_with_a_stale_crc(tmp_path, changed):
+    job = {"name": "Song", "format": "wav", "outputs": {"vocals": "vocals.wav"}}
+    path = tmp_path / "vocals.wav"
+    path.write_bytes(b"song")
+    plan = server._ZipPlan()
+    server._zip_stems(plan, tmp_path, job)
+    path.write_bytes(changed)
+    with pytest.raises(OSError, match="ZIP download"):
+        list(plan.chunks())
+
+
+def test_streamed_zip_releases_the_open_stem_on_cancel(tmp_path, monkeypatch):
+    job = {"name": "Song", "format": "wav", "outputs": {"vocals": "vocals.wav"}}
+    path = tmp_path / "vocals.wav"
+    path.write_bytes(b"x" * (server._ZIP_BLOCK + 1))
+    plan = server._ZipPlan()
+    server._zip_stems(plan, tmp_path, job)
+    opened = []
+    original = Path.open
+
+    def track(target, *args, **kwargs):
+        file = original(target, *args, **kwargs)
+        if target == path:
+            opened.append(file)
+        return file
+
+    async def cancel(message):
+        if len(message.get("body", b"")) == server._ZIP_BLOCK:
+            raise OSError("disconnected")
+
+    monkeypatch.setattr(Path, "open", track)
+    response = server._ZipStream(plan, {})
+    with pytest.raises(OSError, match="disconnected"):
+        asyncio.run(response.stream_response(cancel))
+    assert len(opened) == 1 and opened[0].closed
+
+
 def test_stem_zip_does_not_publish_a_partial_archive(client, tmp_path):
     spec = {"paths": [str(song_in(tmp_path, "Song.wav"))], "task": "vocals"}
     job = wait_for(client.jobs, authed(client, "POST", "/api/jobs", json=spec).json()["jobs"][0]["id"])

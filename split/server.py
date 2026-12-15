@@ -14,10 +14,12 @@ import sys
 import threading
 import uuid
 import zipfile
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, closing, suppress
+from functools import lru_cache
 from pathlib import Path
 from tempfile import SpooledTemporaryFile
 from weakref import WeakValueDictionary
+from zlib import crc32
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
@@ -109,9 +111,85 @@ def _save_upload(upload, dest: Path, previous=None) -> None:
         shutil.copyfileobj(upload, fh, 1 << 20)
 
 
-def _zip_stems(partial: Path, job_dir: Path, job: dict) -> None:
+_ZIP_BLOCK = 256 * 1024
+
+
+class _ZipPlan:
+    """Seekable ZipFile sink. Keep ordinary headers and CRCs, not a second copy of every stem."""
+
+    def __init__(self):
+        self.parts: dict[int, bytes | tuple[Path, zipfile.ZipInfo]] = {}
+        self.position = 0
+        self.end = None
+
+    def tell(self):
+        return self.position
+
+    def seek(self, offset):
+        if self.end is not None and self.position != self.end:
+            raise OSError("Stem changed during ZIP creation")
+        self.end = None
+        self.position = offset
+        return offset
+
+    def flush(self):
+        pass
+
+    def include(self, path: Path, info: zipfile.ZipInfo):
+        # Only ZIP_STORED: the file body is exactly the original stem.
+        self.end = self.position + info.file_size
+        if info.file_size:
+            self.parts[self.position] = (path, info)
+
+    def write(self, data):
+        if self.end is not None:
+            if self.position + len(data) > self.end:
+                raise OSError("Stem changed during ZIP creation")
+        elif data:
+            # ZipFile seeks back to replace each provisional header with its CRC.
+            self.parts[self.position] = bytes(data)
+        self.position += len(data)
+        return len(data)
+
+    def chunks(self):
+        for part in self.parts.values():
+            if isinstance(part, bytes):
+                yield part
+                continue
+            path, info = part
+            checksum = 0
+            remaining = info.file_size
+            with path.open("rb") as source:
+                while data := source.read(_ZIP_BLOCK):
+                    remaining -= len(data)
+                    if remaining < 0:
+                        raise OSError("Stem grew during ZIP download")
+                    checksum = crc32(data, checksum)
+                    yield data
+            # Never complete the archive with stale headers after an external edit.
+            if remaining or checksum != info.CRC:
+                raise OSError("Stem changed during ZIP download")
+
+
+class _ZipStream(StreamingResponse):
+    def __init__(self, plan, headers):
+        self.chunks = plan.chunks()
+        super().__init__(self.chunks, headers=headers)
+
+    async def stream_response(self, send):
+        # Close the current stem even when a client cancels partway through.
+        with closing(self.chunks):
+            await super().stream_response(send)
+
+
+def _stamp(path: Path):
+    stat = path.stat()
+    return path.name, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino
+
+
+def _zip_stems(partial: Path | _ZipPlan, job_dir: Path, job: dict) -> None:
     # ZipFile.write uses fresh 8 KiB chunks. Reuse one larger block across every stem.
-    block = memoryview(bytearray(1 << 14))
+    block = memoryview(bytearray(_ZIP_BLOCK if isinstance(partial, _ZipPlan) else 1 << 14))
     with zipfile.ZipFile(partial, "w", zipfile.ZIP_STORED) as archive:
         for stem, name in job["outputs"].items():
             path = job_dir / name
@@ -121,6 +199,8 @@ def _zip_stems(partial: Path, job_dir: Path, job: dict) -> None:
                 archive.write(path, label)
                 continue
             with path.open("rb", buffering=0) as source, archive.open(info, "w") as target:
+                if isinstance(partial, _ZipPlan):
+                    partial.include(path, info)
                 while count := source.readinto(block):
                     target.write(block[:count])
 
@@ -484,13 +564,31 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
             raise HTTPException(404, "No waveform for that stem")
         return FileResponse(path, media_type="application/json")
 
+    # Share CRC scans across repeat and concurrent clicks, never the audio itself.
+    @lru_cache(maxsize=8)
+    def zip_plan(job_id: str, stamps: tuple) -> _ZipPlan:
+        plan = _ZipPlan()
+        _zip_stems(plan, store().job_dir(job_id), record(job_id))
+        return plan
+
     @app.get("/api/jobs/{job_id}/zip")
-    def get_zip(job_id: str) -> FileResponse:
+    def get_zip(job_id: str, request: Request, stream: bool = False) -> Response:
         job = record(job_id)
         if job["status"] != "done":
             raise HTTPException(404, "Stems are not ready")
-        target = _stem_archive(store().job_dir(job_id), job)
-        return FileResponse(target, media_type="application/zip", filename=f"{job['name']} - stems.zip")
+        folder = store().job_dir(job_id)
+        target = folder / "stems.zip"
+        response = FileResponse(target, media_type="application/zip", filename=f"{job['name']} - stems.zip")
+        if stream and "range" not in request.headers:
+            with _zip_lock(target):
+                if not target.is_file():
+                    stamps = tuple(_stamp(folder / name) for name in job["outputs"].values())
+                    plan = zip_plan(job_id, stamps)
+                    response.headers["content-length"] = str(plan.tell())
+                    return _ZipStream(plan, response.headers)
+        # Old clients, existing archives and resumable ranges still use FileResponse.
+        _stem_archive(folder, job)
+        return response
 
     @app.post("/api/jobs/{job_id}/export", dependencies=[Depends(guard)])
     async def export_job(job_id: str, request: Request) -> dict:

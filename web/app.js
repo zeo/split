@@ -963,7 +963,7 @@ $("run-again").addEventListener("click", () => {
   if (state.session) stageScanned([state.session.job.source]);
 });
 $("zip").addEventListener("click", () => {
-  if (state.session) window.location.href = `/api/jobs/${state.session.id}/zip`;
+  if (state.session) window.location.href = `/api/jobs/${state.session.id}/zip?stream=true`;
 });
 $("mixdown").addEventListener("click", () => {
   if (!state.session?.ready) return;
