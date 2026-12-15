@@ -170,12 +170,19 @@ class Jobs:
                 record.update(status="error", error=INTERRUPTED, error_kind="interrupted")
             self.records[record["id"]] = record
 
-    def _save(self, record: dict) -> None:
+    def _save(self, record: dict, *, new: bool = False) -> None:
         job_dir = self.root / record["id"]
-        job_dir.mkdir(parents=True, exist_ok=True)
+        job_dir.mkdir(parents=True, exist_ok=not new)
         temporary = job_dir / "job.json.tmp"
-        temporary.write_text(json.dumps(record))
-        temporary.replace(job_dir / "job.json")
+        try:
+            temporary.write_text(json.dumps(record))
+            temporary.replace(job_dir / "job.json")
+        except OSError:
+            with contextlib.suppress(OSError):
+                temporary.unlink(missing_ok=True)
+                if new:
+                    job_dir.rmdir()
+            raise
 
     def _changed(self) -> None:
         self.version += 1
@@ -196,7 +203,12 @@ class Jobs:
                 d["status"] in ACTIVE for d in self.downloads.values()
             )
 
-    def submit(self, spec: dict) -> dict:
+    def submit(self, spec: dict, *, upload: Path | None = None) -> dict:
+        """On failure discard only a fresh inbox copy passed via upload."""
+        if upload is not None:
+            if upload.parent != self.root / "uploads":
+                raise ValueError("Expected a staged upload")
+            spec = {**spec, "source": str(upload), "owns_source": True}
         record = {
             "id": uuid.uuid4().hex[:12],
             "name": spec["name"],
@@ -223,9 +235,17 @@ class Jobs:
             "finished": None,
         }
         with self.lock:
+            # A full disk must not leave a runnable job behind an unsuccessful
+            # request. Only the new inbox copy is ours to discard, never the input.
+            try:
+                self._save(record, new=True)
+            except OSError:
+                if upload is not None:
+                    with contextlib.suppress(OSError):
+                        upload.unlink(missing_ok=True)
+                raise
             self.records[record["id"]] = record
             self.pending.append(("job", record["id"]))
-            self._save(record)
             self._changed()
         return dict(record)
 
@@ -241,7 +261,7 @@ class Jobs:
         if not source.exists():
             raise FileNotFoundError("The uploaded file for this job was cleaned up, add it again")
         # the retry gets its own copy, so removing either job leaves the other its input
-        return self.submit({**old, "source": str(self.store_upload(source))})
+        return self.submit(old, upload=self.store_upload(source))
 
     def store_upload(self, source: Path) -> Path:
         inbox = self.root / "uploads"

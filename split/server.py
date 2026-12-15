@@ -427,8 +427,8 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
         # all the records, so don't also retain and serialize them here.
         created = []
 
-        def enqueue(spec: dict) -> None:
-            job = store().submit(spec)
+        def enqueue(spec: dict, *, upload: Path | None = None) -> None:
+            job = store().submit(spec, upload=upload)
             created.append(job["id"] if receipt else job)
 
         if request.headers.get("content-type", "").startswith("multipart/form-data"):
@@ -448,14 +448,8 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
                 dest = inbox / f"{uuid.uuid4().hex}{suffix if _SUFFIX.fullmatch(suffix) else ''}"
                 previous = uploads[index - 1].file if index else None
                 await asyncio.to_thread(_save_upload, upload.file, dest, previous)
-                enqueue(
-                    {
-                        **spec,
-                        "source": str(dest),
-                        "owns_source": True,
-                        "name": safe_name(Path(upload.filename or "audio").stem),
-                    }
-                )
+                name = safe_name(Path(upload.filename or "audio").stem)
+                enqueue({**spec, "name": name}, upload=dest)
         else:
             await asyncio.to_thread(submit_paths, await _body(request), enqueue)
         if receipt:
@@ -474,7 +468,7 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
             # the stem is copied so the new job keeps its input even after the old job is removed
             dest = store().store_upload(path)
             name = safe_name(f"{job['name']} ({path.stem})")
-            enqueue({**spec, "source": str(dest), "owns_source": True, "name": name})
+            enqueue({**spec, "name": name}, upload=dest)
 
     def scan(entries: list[str]) -> list[Path]:
         try:

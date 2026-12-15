@@ -3,6 +3,7 @@ import io
 import json
 import threading
 import time
+import uuid
 from dataclasses import replace
 from pathlib import Path
 
@@ -433,3 +434,46 @@ def test_prefetch_stops_only_when_no_longer_needed(make_jobs, tmp_path, monkeypa
     # Cancellation can also win before a background thread gets to start.
     jobs._prefetch(model, owner["id"])
     assert checkpoints == ([0, 1] if consumer in ("job", "download") else [0])
+
+
+def test_failed_retry_metadata_keeps_the_old_input_and_no_ghost_job(make_jobs, tmp_path, monkeypatch):
+    jobs = make_jobs()
+    original = tmp_path / "input.wav"
+    original.write_bytes(b"the entire original take")
+    first = jobs.submit(spec(original, owns_source=True))
+    assert jobs.cancel(first["id"])
+    version = jobs.version
+    replace = Path.replace
+
+    def reject_metadata(path, target):
+        if path.name == "job.json.tmp":
+            raise OSError("disk full")
+        return replace(path, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", reject_metadata)
+        with pytest.raises(OSError, match="disk full"):
+            jobs.retry(first["id"])
+        with pytest.raises(OSError, match="disk full"):
+            jobs.submit(spec(original, owns_source=True))
+    assert jobs.version == version
+    assert not jobs.pending
+    assert [job["id"] for job in jobs.list()] == [first["id"]]
+    assert not list((jobs.root / "uploads").iterdir())
+    assert original.read_bytes() == b"the entire original take"
+    recovered = jobs.retry(first["id"])
+    assert Path(recovered["source"]).read_bytes() == original.read_bytes()
+
+
+def test_submit_cannot_replace_an_existing_job_directory(make_jobs, tmp_path, monkeypatch):
+    jobs = make_jobs()
+    fixed = uuid.uuid4()
+    monkeypatch.setattr(uuid, "uuid4", lambda: fixed)
+    first = jobs.submit(spec(tmp_path / "a.wav"))
+    metadata = jobs.job_dir(first["id"]) / "job.json"
+    previous = metadata.read_bytes()
+    with pytest.raises(FileExistsError):
+        jobs.submit(spec(tmp_path / "b.wav"))
+    assert metadata.read_bytes() == previous
+    assert jobs.list() == [first]
+    assert list(jobs.pending) == [("job", first["id"])]

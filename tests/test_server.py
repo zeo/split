@@ -985,3 +985,30 @@ def test_catalog_refresh_checks_disk_and_invalidates_across_restarts(client, mak
     assert fresh["revision"] != changed["revision"]
     assert fresh["tasks"] == changed["tasks"]
     assert fresh["models"] == changed["models"]
+
+
+def test_failed_metadata_drops_only_the_unqueued_upload(make_jobs, monkeypatch):
+    jobs = make_jobs()
+    monkeypatch.setattr(jobs, "start", lambda: None)
+    replace = Path.replace
+
+    def fail_second(path, target):
+        if path.name == "job.json.tmp" and jobs.pending:
+            raise OSError("metadata write failed")
+        return replace(path, target)
+
+    with TestClient(create_app(jobs=jobs, token=TOKEN), base_url="http://127.0.0.1") as client:
+        files = [("files", ("first.wav", b"first")), ("files", ("second.flac", b"second"))]
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "replace", fail_second)
+            with pytest.raises(OSError, match="metadata write failed"):
+                authed(client, "POST", "/api/jobs?receipt=true", data={"task": "vocals"}, files=files)
+        [first] = client.get("/api/state").json()["jobs"]
+        assert list(jobs.pending) == [("job", first["id"])]
+        assert {p.name for p in jobs.root.iterdir()} == {"uploads", first["id"]}
+        [uploaded] = (jobs.root / "uploads").iterdir()
+        assert uploaded == Path(first["source"])
+        assert uploaded.read_bytes() == b"first"
+        next_job = authed(client, "POST", "/api/jobs", data={"task": "vocals"}, files=files[1:]).json()
+        assert len(jobs.pending) == 2
+        assert Path(next_job["jobs"][0]["source"]).read_bytes() == b"second"
