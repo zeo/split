@@ -6,6 +6,7 @@ const DRIFT_TOLERANCE = 0.035;
 const toGain = (db) => (db <= -60 ? 0 : 10 ** (db / 20));
 const MIN_LOOP = 0.25;
 const UNUSED_PREVIEW_MS = 10_000;
+const PAUSED_PREVIEW_MS = 60_000;
 
 // where playback is after `elapsed` seconds of a source that loops between start and end
 export function wrap(elapsed, loop) {
@@ -50,6 +51,7 @@ export class Mixer {
     this.onEnded = onEnded;
     this.context = null;
     this.idleTimer = null;
+    this.pauseGrace = false;
     this.suspending = null;
     this.channels = new Map();
     this.duration = 0;
@@ -188,12 +190,13 @@ export class Mixer {
 
   // Keep the device ready for quick plays and retries, but don't render
   // silence indefinitely on an unused, failed or finished preview.
-  // Manual pauses and seeks deliberately stay warm.
-  idleAfterSilence() {
+  // Give paused editing sessions a longer grace period.
+  idleAfterSilence(delay = UNUSED_PREVIEW_MS) {
     const context = this.context;
     if (context?.state !== "running" || !context.suspend || this.playing || this.starting) return;
     const generation = this.generation;
     clearTimeout(this.idleTimer);
+    this.pauseGrace = delay === PAUSED_PREVIEW_MS;
     this.idleTimer = setTimeout(async () => {
       this.idleTimer = null;
       if (generation !== this.generation || this.playing || this.starting) return;
@@ -201,7 +204,11 @@ export class Mixer {
       this.suspending = pending;
       await pending;
       if (this.suspending === pending) this.suspending = null;
-    }, UNUSED_PREVIEW_MS);
+    }, delay);
+  }
+
+  extendPause() {
+    if (this.idleTimer !== null && this.pauseGrace) this.idleAfterSilence(PAUSED_PREVIEW_MS);
   }
 
   position() {
@@ -222,6 +229,7 @@ export class Mixer {
   // Warm the first paused seek or loop, not every intermediate drag position.
   // Leave the displayed offset alone until playback actually starts.
   warmStart() {
+    this.extendPause();
     if (this.mode !== "media" || this.starting) return;
     const at = this.startPosition();
     if (!at) return;
@@ -297,6 +305,7 @@ export class Mixer {
     if (!this.playing && !this.starting) return;
     this.offset = this.position();
     this.halt();
+    this.idleAfterSilence(PAUSED_PREVIEW_MS);
     this.onPositionChange?.();
   }
 
@@ -374,6 +383,7 @@ export class Mixer {
   }
 
   applyGains(immediate = false) {
+    this.extendPause();
     if (!this.context) return;
     for (const [stem, channel] of this.channels) {
       const target = this.audible(stem) ? toGain(channel.db) : 0;
@@ -407,6 +417,7 @@ export class Mixer {
     this.audioRequests = null;
     clearTimeout(this.idleTimer);
     this.idleTimer = null;
+    this.pauseGrace = false;
     this.suspending = null;
     this.halt();
     for (const channel of this.channels.values()) {

@@ -661,6 +661,65 @@ test("playing during the grace period cancels suspension, even after pause", asy
   assert.equal(ctx.suspend.mock.callCount(), 0);
 });
 
+test("manual pause idles only after a quiet minute and resumes the same loop and balance", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ctx = mixer.context;
+  ctx.state = "running";
+  ctx.suspend = t.mock.fn(async () => { ctx.state = "suspended"; });
+  ctx.resume = async () => { ctx.state = "running"; };
+  for (const { gain } of mixer.channels.values()) {
+    gain.gain.cancelScheduledValues = () => {};
+    gain.gain.setValueAtTime = (value) => { gain.gain.value = value; };
+  }
+  assert.ok(await mixer.play());
+  ctx.currentTime += 2;
+  mixer.pause();
+  for (const edit of [
+    () => mixer.seek(9),
+    () => mixer.setRegion(7, 12),
+    () => mixer.set("vocals", { mute: true }),
+    () => mixer.set("drums", { db: -6 }),
+  ]) {
+    t.mock.timers.tick(59999);
+    edit();
+    assert.equal(ctx.suspend.mock.callCount(), 0);
+  }
+  t.mock.timers.tick(59999);
+  assert.equal(ctx.state, "running");
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(ctx.state, "suspended");
+  assert.equal(mixer.position(), 9);
+  mixer.set("original", { mute: true });
+  assert.ok(await mixer.play());
+  assert.equal(ctx.state, "running");
+  assert.deepEqual(started.slice(-3).map((s) => s.started.offset), [9, 9, 9]);
+  assert.ok(started.slice(-3).every((s) => s.loop && s.loopStart === 7 && s.loopEnd === 12));
+  assert.deepEqual(["original", "vocals", "drums"].map(gainOf), [0, 0, 10 ** (-6 / 20)]);
+  t.mock.timers.tick(120000);
+  assert.equal(ctx.suspend.mock.callCount(), 1);
+});
+
+test("resuming or switching songs cancels the long pause timer", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ctx = mixer.context;
+  ctx.state = "running";
+  ctx.suspend = t.mock.fn();
+  assert.ok(await mixer.play());
+  mixer.pause();
+  t.mock.timers.tick(59999);
+  assert.ok(await mixer.play());
+  t.mock.timers.tick(60001);
+  assert.equal(ctx.suspend.mock.callCount(), 0);
+  mixer.pause();
+  t.mock.timers.tick(59000);
+  assert.ok(await mixer.load([{ stem: "vocals", url: "next" }], 30));
+  t.mock.timers.tick(9999);
+  assert.equal(ctx.suspend.mock.callCount(), 0);
+  t.mock.timers.tick(1);
+  assert.equal(ctx.suspend.mock.callCount(), 1);
+});
+
 test("a natural end idles the device, but an immediate replay and live loop stay warm", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const ctx = mixer.context;
