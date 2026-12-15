@@ -838,7 +838,9 @@ class FreshStaticFiles(StaticFiles):
         return response
 
 
-def http_server(app, host: str = "127.0.0.1", port: int = 0):
+def http_server(
+    app, host: str = "127.0.0.1", port: int = 0, *, startup_complete: threading.Event | None = None
+):
     """A uvicorn server that sleeps until a request or a shutdown arrives.
 
     Stock uvicorn wakes ten times a second for as long as it runs, only to refresh its
@@ -891,6 +893,8 @@ def http_server(app, host: str = "127.0.0.1", port: int = 0):
             loop, stop = asyncio.get_running_loop(), asyncio.Event()
             self._wake = partial(loop.call_soon_threadsafe, stop.set)
             if not self.should_exit:
+                if startup_complete is not None:
+                    startup_complete.set()
                 await stop.wait()
 
     return Server()

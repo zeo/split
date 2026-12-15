@@ -269,13 +269,19 @@ def main(argv: list[str] | None = None) -> int:
     paths.expose_ffmpeg()
     port = _free_port()
     app = create_app()
-    server = http_server(app, port=port)
-    thread = threading.Thread(target=server.run, name="split-http", daemon=True)
+    startup_complete = threading.Event()
+    server = http_server(app, port=port, startup_complete=startup_complete)
+
+    def serve() -> None:
+        try:
+            server.run()
+        finally:
+            # Even a failure before Uvicorn enters its main loop ends the wait.
+            startup_complete.set()
+
+    thread = threading.Thread(target=serve, name="split-http", daemon=True)
     thread.start()
-    deadline = time.monotonic() + 30
-    while not server.started and thread.is_alive() and time.monotonic() < deadline:
-        time.sleep(0.05)
-    if not server.started:
+    if not startup_complete.wait(30) or not server.started or server.should_exit or not thread.is_alive():
         return 1
 
     instance = paths.instance_file()
