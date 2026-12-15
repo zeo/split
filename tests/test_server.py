@@ -428,6 +428,34 @@ def test_export_all_writes_every_finished_job_without_overwriting(client, tmp_pa
     assert sorted(p.name for p in export.iterdir()) == ["Song (2) - vocals.wav", "Song - vocals.wav"]
 
 
+def test_export_receipt_counts_only_written_stems_and_keeps_failures(client, tmp_path, monkeypatch):
+    folder = tmp_path / "saved"
+    folder.mkdir()
+    url = "/api/export?receipt=true"
+    body = {"folder": str(folder)}
+    assert client.post(url, json=body).status_code == 403
+    assert authed(client, "POST", url, json=body).status_code == 409
+    for case in ("a", "b"):
+        spec = {"paths": [str(song_in(tmp_path / case, "Song.wav"))], "task": "vocals"}
+        created = authed(client, "POST", "/api/jobs", json=spec).json()
+        wait_for(client.jobs, created["jobs"][0]["id"])
+    assert authed(client, "POST", url, json={"folder": str(folder / "bad")}).status_code == 400
+    assert authed(client, "POST", url, json=body).json() == {"count": 4}
+    assert sorted(p.name for p in folder.iterdir()) == [
+        "Song (2) - instrumental.wav",
+        "Song (2) - vocals.wav",
+        "Song - instrumental.wav",
+        "Song - vocals.wav",
+    ]
+
+    def fail(*args, **kwargs):
+        raise OSError(28, "Disk full")
+
+    monkeypatch.setattr(server.paths, "export_stems", fail)
+    failed = authed(client, "POST", url, json=body)
+    assert failed.status_code == 500 and "Disk full" in failed.json()["detail"]
+
+
 def test_export_all_reuses_only_matching_numbers_within_one_request(client, tmp_path, monkeypatch):
     folder = tmp_path / "export"
     folder.mkdir()

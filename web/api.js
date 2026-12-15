@@ -22,6 +22,10 @@ export const api = {
   get: (url) => request("GET", url),
   post: (url, body) => request("POST", url, body ?? {}),
   remove: (url) => request("DELETE", url),
+  async exportFinished(folder) {
+    const reply = await request("POST", "/api/export?receipt=true", { folder });
+    return reply.count ?? reply.files.length;
+  },
   async submit(body) {
     const reply = await request("POST", "/api/jobs?receipt=true", body);
     // A server from before receipts returns the full list.

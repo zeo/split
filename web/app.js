@@ -1324,8 +1324,8 @@ $("export-finished").addEventListener("click", async () => {
   if (!folder || button.disabled) return;
   button.disabled = true;
   try {
-    const { files } = await api.post("/api/export", { folder });
-    button.textContent = `Saved ${files.length} files`;
+    const count = await api.exportFinished(folder);
+    button.textContent = `Saved ${count} files`;
     button.title = folder;
     setTimeout(() => (button.textContent = "Export all finished"), 4000);
   } catch (error) {

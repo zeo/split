@@ -30,6 +30,24 @@ test("submitting follows the first queued ID from receipts and legacy servers", 
   assert.equal(send.mock.calls[1].arguments[1].body, upload);
 });
 
+test("bulk export displays a receipt or a legacy path count and never retries a copy", async (t) => {
+  const replies = [{ count: 6 }, { files: ["song.wav", "song (2).wav"] }, { detail: "Disk full" }];
+  const send = t.mock.method(globalThis, "fetch", async () => {
+    const reply = replies.shift();
+    return { ok: !reply.detail, json: async () => reply };
+  });
+  assert.equal(await api.exportFinished("chosen"), 6);
+  assert.equal(await api.exportFinished("chosen"), 2);
+  await assert.rejects(api.exportFinished("chosen"), /Disk full/);
+  assert.equal(send.mock.calls.length, 3);
+  for (const { arguments: [url, options] } of send.mock.calls) {
+    assert.equal(url, "/api/export?receipt=true");
+    assert.equal(options.method, "POST");
+    assert.equal(options.headers["x-split-token"], "test-token");
+    assert.deepEqual(JSON.parse(options.body), { folder: "chosen" });
+  }
+});
+
 test("stream references follow the previous order and never cross reconnects", (t) => {
   const sources = [], snapshots = [], progress = [];
   globalThis.EventSource = class {
