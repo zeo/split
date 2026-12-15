@@ -1,11 +1,15 @@
+import hashlib
+import io
 import json
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from conftest import wait_for
 
+from split import catalog, weights
 from split.jobs import IDLE_WORKER_SECONDS, KEEP_JOBS
 
 
@@ -334,3 +338,98 @@ def test_snapshot_copies_mutable_rows_and_never_alters_queue(make_jobs):
     assert jobs.snapshot(previous)["jobs"] == [0, 1]
     assert jobs.snapshot()["jobs"] == [queued, running]
     assert changed[1]["status"] == "running"
+
+
+@pytest.mark.prefetch
+def test_cancelled_prefetch_keeps_a_resumable_untrusted_partial(make_jobs, tmp_path, monkeypatch):
+    jobs = make_jobs()
+    owner = jobs.submit(spec(tmp_path / "song.wav", task="karaoke", stems=["lead"]))
+    jobs.submit(spec(tmp_path / "other.wav"))  # unrelated work must not keep this transfer alive
+    data = bytes(range(256)) * 4
+    file = catalog.WeightFile(
+        "test.bin", "https://fixture.invalid/test.bin", len(data), hashlib.sha256(data).hexdigest()
+    )
+    model = replace(catalog.MODELS["karaoke-anvuew"], files=(file,))
+    monkeypatch.setitem(catalog.MODELS, model.id, model)
+    monkeypatch.setattr(weights, "CHUNK", 256)
+    requests = []
+
+    class Response(io.BytesIO):
+        status = 200
+
+        def readinto(self, block):
+            count = super().readinto(block)
+            if self.tell() == 256 and len(requests) == 1:
+                jobs.cancel(owner["id"])
+            return count
+
+    def serve(request, **_kwargs):
+        assert request.full_url == file.url
+        requests.append(request.get_header("Range"))
+        response = Response(data)
+        if requests[-1] == "bytes=256-":
+            response.status = 206
+            response.seek(256)
+        return response
+
+    monkeypatch.setattr(weights.urllib.request, "urlopen", serve)
+    finished = threading.Event()
+    prefetch = jobs._prefetch
+
+    def tracked(*args):
+        try:
+            prefetch(*args)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(jobs, "_prefetch", tracked)
+    jobs.prefetch(owner)
+    assert finished.wait(5)
+    assert not jobs.prefetching
+    assert requests == [None]
+    target = weights.file_path(file)
+    part = target.with_suffix(".bin.part")
+    assert part.read_bytes() == data[:256]
+    assert not target.exists()
+    assert weights.missing_files(model) == [file]
+    weights.fetch(model)
+    assert requests == [None, "bytes=256-"]
+    assert not part.exists()
+    assert not weights.missing_files(model)
+    assert target.read_bytes() == data
+
+
+@pytest.mark.parametrize("consumer", ["job", "download", "none", "shutdown"])
+def test_prefetch_stops_only_when_no_longer_needed(make_jobs, tmp_path, monkeypatch, consumer):
+    jobs = make_jobs()
+    request = spec(tmp_path / "song.wav", task="karaoke", stems=["lead"])
+    owner = jobs.submit(request)
+    model = catalog.MODELS["karaoke-anvuew"]
+    if consumer == "job":
+        other = jobs.submit(request)
+    if consumer == "download":
+        jobs.download(model.id)
+    checkpoints = []
+
+    def fetch(model, progress):
+        checkpoints.append(0)
+        if consumer == "shutdown":
+            jobs.stop()
+        else:
+            jobs.cancel(owner["id"])
+            jobs.delete(owner["id"])
+        progress(1, 3)
+        checkpoints.append(1)
+        if consumer == "job":
+            jobs.cancel(other["id"])
+        if consumer == "download":
+            jobs.cancel_download(model.id)
+        progress(2, 3)
+        checkpoints.append(2)
+
+    monkeypatch.setattr(weights, "fetch", fetch)
+    jobs._prefetch(model, owner["id"])
+    assert checkpoints == ([0, 1] if consumer in ("job", "download") else [0])
+    # Cancellation can also win before a background thread gets to start.
+    jobs._prefetch(model, owner["id"])
+    assert checkpoints == ([0, 1] if consumer in ("job", "download") else [0])

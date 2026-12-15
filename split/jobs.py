@@ -55,6 +55,22 @@ def _compact_jobs(jobs: list[dict], previous: dict[tuple[str, str], int]) -> lis
     return rows
 
 
+class _StopPrefetch(Exception):
+    pass
+
+
+def _planned_models(record: dict) -> tuple[str, ...]:
+    steps = catalog.plan(
+        record["task"],
+        record["tier"],
+        record.get("isolate", False),
+        record.get("lead_back", False),
+        record.get("mode", "balanced"),
+        record.get("stems"),
+    )
+    return tuple(dict.fromkeys(model_id for step in steps for model_id in step.models))
+
+
 class Supervisor:
     """Owns the worker process; restarts it after a cancel or a crash."""
 
@@ -545,27 +561,50 @@ class Jobs:
 
     def prefetch(self, record: dict) -> None:
         """Fetch the weights the next job needs while the current one keeps the gpu busy."""
-        steps = catalog.plan(
-            record["task"],
-            record["tier"],
-            record.get("isolate", False),
-            record.get("lead_back", False),
-            record.get("mode", "balanced"),
-            record.get("stems"),
-        )
-        for model_id in dict.fromkeys(m for step in steps for m in step.models):
+        for model_id in _planned_models(record):
             model = catalog.MODELS[model_id]
             with self.lock:
                 if model_id in self.prefetching or not weights.missing_files(model, deep=False):
                     continue
                 self.prefetching.add(model_id)
             threading.Thread(
-                target=self._prefetch, args=(model,), name=f"split-prefetch-{model_id}", daemon=True
+                target=self._prefetch,
+                args=(model, record.get("id")),
+                name=f"split-prefetch-{model_id}",
+                daemon=True,
             ).start()
 
-    def _prefetch(self, model) -> None:
+    def _prefetch(self, model: catalog.Model, owner: str | None) -> None:
+        checked = None
+
+        def check(_written: int = 0, _total: int = 0) -> None:
+            nonlocal checked
+            with self.lock:
+                if self._stopping:
+                    raise _StopPrefetch
+                if checked == self.version:
+                    return
+                checked = self.version
+                # Only scan other consumers after the original request is
+                # cancelled or removed, and only on queue changes, not each chunk.
+                record = self.records.get(owner) if owner is not None else None
+                if owner is None or (record is not None and record["status"] != "cancelled"):
+                    return
+                if self.downloads.get(model.id, {}).get("status") in ACTIVE:
+                    return
+                if not any(
+                    job["status"] in ACTIVE and model.id in _planned_models(job)
+                    for job in self.records.values()
+                ):
+                    raise _StopPrefetch
+
         try:
-            weights.fetch(model)
+            check()
+            weights.fetch(model, check)
+        except _StopPrefetch:
+            # fetch closes the stream, releases the file lock and leaves its
+            # partial subject to the same resume and hash checks as before.
+            pass
         except Exception:
             # the job itself retries the download and reports whatever still fails
             logging.getLogger(__name__).warning("prefetching %s failed", model.id, exc_info=True)
