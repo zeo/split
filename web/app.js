@@ -552,7 +552,7 @@ function show(view) {
   for (const id of ["intake", "staged", "session", "progress"]) $(id).classList.toggle("hidden", !view.includes(id));
 }
 
-function renderStage() {
+function renderStage(freshPreview = false) {
   renderJobs();
   const job = state.selected ? jobById(state.selected) : null;
   updateProgressTimer(job?.status === "running");
@@ -566,7 +566,7 @@ function renderStage() {
   document.title = `${job.name} · split`;
   if (job.status === "done") {
     show(["session"]);
-    if (state.session?.id !== job.id) openSession(job);
+    if (state.session?.id !== job.id) openSession(job, freshPreview);
     return;
   }
   closeSession();
@@ -674,7 +674,7 @@ function closeSession() {
   renderTransport();
 }
 
-async function openSession(job) {
+async function openSession(job, freshPreview) {
   closeSession();
   const stems = Object.keys(job.outputs);
   const session = { id: job.id, job, lanes: [], ready: false, waveforms: new AbortController() };
@@ -696,8 +696,11 @@ async function openSession(job) {
   $("run-again").classList.toggle("hidden", job.owns_source);
   $("ab").classList.toggle("hidden", !job.original);
   $("mix-note").classList.add("hidden");
-  const tracks = stems.map((stem) => ({ stem, url: `/api/jobs/${job.id}/stems/${stem}` }));
-  if (job.original) tracks.unshift({ stem: ORIGINAL, url: `/api/jobs/${job.id}/original` });
+  // Just-written tracks can fill the browser cache but still miss on
+  // reopen. Keep normal caching for explicit reopens and older jobs.
+  const cache = freshPreview ? "no-store" : "default";
+  const tracks = stems.map((stem) => ({ stem, cache, url: `/api/jobs/${job.id}/stems/${stem}` }));
+  if (job.original) tracks.unshift({ stem: ORIGINAL, cache, url: `/api/jobs/${job.id}/original` });
   const template = $("lane-template");
   const stack = $("lane-stack");
   for (const { stem } of tracks) {
@@ -1384,11 +1387,12 @@ function onSnapshot(snapshot) {
   // a finished job may have downloaded weights; count each one once, and none from before this page loaded
   const done = snapshot.jobs.filter((j) => j.status === "done").map((j) => j.id);
   const jobDone = state.finishedJobs !== null && done.some((id) => !state.finishedJobs.has(id));
+  const freshPreview = jobDone && !state.finishedJobs.has(state.selected);
   state.finishedJobs = new Set(done);
   if (settled || jobDone) refreshCatalog().catch((error) => console.warn("Could not refresh model status", error));
   if ($("models-sheet").open) syncModelRows(modelSides, before, snapshot.downloads, fillModelSide, paintDownload);
   if (state.selected && !jobById(state.selected)) selectJob(null);
-  renderStage();
+  renderStage(freshPreview);
 }
 
 // #job=<id>&task=<id>&theme=<id>&loop=<from>-<to> opens a view directly; the theme applies to this load only.

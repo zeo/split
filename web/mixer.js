@@ -112,7 +112,7 @@ export class Mixer {
     // already reading a large stem. Cancel those reads together with queued fetches.
     const requests = this.mode === "buffer" ? new AbortController() : null;
     this.audioRequests = requests;
-    const loading = stems.map(async ({ stem, url }) => {
+    const loading = stems.map(async ({ stem, url, cache = "default" }) => {
       const channel = this.channels.get(stem);
       if (this.mode === "media") {
         const element = new Audio();
@@ -121,7 +121,7 @@ export class Mixer {
         context.createMediaElementSource(element).connect(channel.gain);
         channel.element = element;
       } else {
-        const response = await fetch(url, { signal: requests.signal });
+        const response = await fetch(url, { signal: requests.signal, cache });
         if (!response.ok) throw new Error(`the ${stem} track answered ${response.status}`);
         // The user may have switched songs while this lane was still waiting for headers.
         if (generation !== this.generation) {
