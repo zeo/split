@@ -2,6 +2,8 @@ import hashlib
 import http.client
 import io
 import json
+import multiprocessing
+from dataclasses import replace
 
 import pytest
 
@@ -54,6 +56,54 @@ def test_download_writes_the_file_and_stamps_the_ledger(monkeypatch):
     ledger = json.loads(weights._ledger_path().read_text())
     assert ledger[file.name][-1] == file.sha256
     assert weights._trusted(file)
+
+
+def _publish_together(file, ready):
+    # The worker has a different threading.Lock from the app's prefetcher.
+    ready.wait(timeout=15)
+    assert weights._trusted(file)
+
+
+def test_processes_verifying_different_files_keep_both_stamps(monkeypatch):
+    files = [replace(pinned(), name=f"model{i}.ckpt") for i in range(2)]
+    for file in files:
+        weights.file_path(file).write_bytes(PAYLOAD)
+    ctx = multiprocessing.get_context("spawn")
+    ready = ctx.Barrier(len(files))
+    workers = [ctx.Process(target=_publish_together, args=(file, ready)) for file in files]
+    for worker in workers:
+        worker.start()
+    try:
+        for worker in workers:
+            worker.join(timeout=25)
+            assert worker.exitcode == 0
+    finally:
+        for worker in workers:
+            if worker.is_alive():
+                worker.kill()
+                worker.join(timeout=5)
+    assert set(weights._ledger()) == {file.name for file in files}
+    monkeypatch.setattr(weights, "_sha256", lambda path: pytest.fail("unnecessary rehash"))
+    assert all(weights._trusted(file) for file in files)
+    weights._forget(files[0])
+    assert weights._trusted(files[1])
+    assert set(weights._ledger()) == {files[1].name}
+
+
+def test_changed_file_is_not_stamped_while_waiting_for_ledger(monkeypatch):
+    file = pinned()
+    path = weights.file_path(file)
+    path.write_bytes(PAYLOAD)
+    ledger = weights._ledger
+
+    def change_file():
+        path.write_bytes(b"replaced")
+        return ledger()
+
+    monkeypatch.setattr(weights, "_ledger", change_file)
+    with pytest.raises(OSError, match="changed during its integrity check"):
+        weights._remember(file)
+    assert file.name not in ledger()
 
 
 def test_small_files_recheck_bytes_when_writes_share_a_timestamp(monkeypatch):
@@ -409,6 +459,7 @@ def test_inventory_checks_live_sizes_and_leftovers_with_one_scan(monkeypatch):
     (folder / "folder").mkdir()
     (folder / "tiny.ckpt.lock").touch()
     (folder / "verified.json").write_text("{}")
+    (folder / "verified.json.lock").touch()
     (folder / "unused.lock").write_bytes(b"old")
     part = part_of(file)
     part.write_bytes(PAYLOAD + b"extra")

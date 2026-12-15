@@ -77,7 +77,7 @@ def fetch(model: Model, progress: Progress | None = None) -> None:
     done = 0
     for file in todo:
         # the app prefetches in its own process while the worker may want the same file
-        with _claim(file):
+        with _claim(file_path(file)):
             if not _trusted(file):
                 _download_with_retries(file, lambda n, base=done: progress and progress(base + n, total))
         done += file.size
@@ -86,21 +86,29 @@ def fetch(model: Model, progress: Progress | None = None) -> None:
 
 
 @contextmanager
-def _claim(file: WeightFile) -> Iterator[None]:
-    """Hold a lock on one weight file across processes; the os drops it if the holder dies."""
-    lock = file_path(file).with_name(file.name + ".lock")
+def _claim(path: Path) -> Iterator[None]:
+    """Lock a weight or the ledger across processes; the OS releases it on exit."""
+    lock = path.with_name(path.name + ".lock")
     with lock.open("a+b") as handle:
         if sys.platform == "win32":
             import msvcrt
 
             handle.seek(0)
+            # Weight downloads can take minutes. For tiny ledger writes,
+            # avoid the one-second retry interval of Windows' blocking lock.
+            ledger = path.name == _LEDGER_NAME
+            mode = msvcrt.LK_NBLCK if ledger else msvcrt.LK_LOCK
+            deadline = time.monotonic() + 10
             while True:
                 try:
-                    # blocks for about ten seconds per attempt, then raises
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+                    msvcrt.locking(handle.fileno(), mode, 1)
                     break
                 except OSError:
-                    continue
+                    if not ledger:
+                        continue  # LK_LOCK already waited about ten seconds
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.01)
             try:
                 yield
             finally:
@@ -118,7 +126,11 @@ def _claim(file: WeightFile) -> Iterator[None]:
 
 def _kept_names() -> set[str]:
     names = file_names()
-    return names | {_LEDGER_NAME} | {f"{name}.{tail}" for name in names for tail in ("part", "lock")}
+    return (
+        names
+        | {_LEDGER_NAME, _LEDGER_NAME + ".lock"}
+        | {f"{name}.{tail}" for name in names for tail in ("part", "lock")}
+    )
 
 
 def unused() -> list[Path]:
@@ -182,10 +194,10 @@ def remove(model: Model) -> None:
     }
     for file in model.files:
         if file.name not in keep:
-            with _claim(file):
+            with _claim(file_path(file)):
                 file_path(file).unlink(missing_ok=True)
                 file_path(file).with_name(file.name + ".part").unlink(missing_ok=True)
-            _forget(file)
+                _forget(file)
 
 
 def _partial_size(file: WeightFile) -> int:
@@ -319,14 +331,20 @@ def _save_ledger(ledger: dict[str, list]) -> None:
 
 
 def _remember(file: WeightFile) -> None:
-    with _lock:
+    # Parent prefetch and worker downloads can finish different files
+    # together. Atomic replace alone would lose one verified stamp.
+    path = file_path(file)
+    stamp = _stamp(path)
+    with _lock, _claim(_ledger_path()):
         ledger = _ledger()
-        ledger[file.name] = [*_stamp(file_path(file)), file.sha256]
+        if _stamp(path) != stamp:
+            raise OSError(f"{file.name} changed during its integrity check, try downloading again")
+        ledger[file.name] = [*stamp, file.sha256]
         _save_ledger(ledger)
 
 
 def _forget(file: WeightFile) -> None:
-    with _lock:
+    with _lock, _claim(_ledger_path()):
         ledger = _ledger()
         if ledger.pop(file.name, None) is not None:
             _save_ledger(ledger)
