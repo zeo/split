@@ -174,6 +174,7 @@ export class Mixer {
           if (channel.buffer && !this.samplesUsed) discardSamples(channel.buffer);
           channel.buffer = null;
         }
+        this.idleAfterSilence();
       }
       throw error;
     } finally {
@@ -181,19 +182,26 @@ export class Mixer {
     }
     if (generation !== this.generation) return false;
     this.applyGains();
-    // Keep the device ready for an immediate click, but don't render
-    // silence indefinitely when the user never plays this preview.
-    if (context.state === "running" && context.suspend && !this.playing && !this.starting) {
-      this.idleTimer = setTimeout(async () => {
-        this.idleTimer = null;
-        if (generation !== this.generation || this.playing || this.starting) return;
-        const pending = suspendContext(context);
-        this.suspending = pending;
-        await pending;
-        if (this.suspending === pending) this.suspending = null;
-      }, UNUSED_PREVIEW_MS);
-    }
+    this.idleAfterSilence();
     return true;
+  }
+
+  // Keep the device ready for quick plays and retries, but don't render
+  // silence indefinitely on an unused, failed or finished preview.
+  // Manual pauses and seeks deliberately stay warm.
+  idleAfterSilence() {
+    const context = this.context;
+    if (context?.state !== "running" || !context.suspend || this.playing || this.starting) return;
+    const generation = this.generation;
+    clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(async () => {
+      this.idleTimer = null;
+      if (generation !== this.generation || this.playing || this.starting) return;
+      const pending = suspendContext(context);
+      this.suspending = pending;
+      await pending;
+      if (this.suspending === pending) this.suspending = null;
+    }, UNUSED_PREVIEW_MS);
   }
 
   position() {
@@ -273,6 +281,7 @@ export class Mixer {
       // Some lanes may already be audible. Only stop this attempt, never a later retry.
       if (this.starting !== attempt) return false;
       this.halt();
+      this.idleAfterSilence();
       if (!this.onPlayError) throw error;
       this.onPlayError(error);
       return false;
@@ -330,6 +339,7 @@ export class Mixer {
     if (!loop && now >= this.duration - 0.005) {
       this.halt();
       this.offset = 0;
+      this.idleAfterSilence();
       this.onEnded?.();
       return;
     }

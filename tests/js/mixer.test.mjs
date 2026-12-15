@@ -661,6 +661,82 @@ test("playing during the grace period cancels suspension, even after pause", asy
   assert.equal(ctx.suspend.mock.callCount(), 0);
 });
 
+test("a natural end idles the device, but an immediate replay and live loop stay warm", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ctx = mixer.context;
+  ctx.state = "running";
+  ctx.suspend = t.mock.fn(async () => { ctx.state = "suspended"; });
+  await mixer.play();
+  ctx.currentTime += 31;
+  mixer.tick();
+  assert.equal(mixer.position(), 0);
+  t.mock.timers.tick(9999);
+  mixer.setRegion(3, 5);
+  assert.ok(await mixer.play());
+  ctx.currentTime += 35;
+  mixer.tick();
+  t.mock.timers.tick(20000);
+  assert.equal(ctx.suspend.mock.callCount(), 0);
+  mixer.setLooping(false);
+  await settle();
+  ctx.currentTime += 31;
+  mixer.tick();
+  assert.equal(mixer.playing, false);
+  t.mock.timers.tick(9999);
+  assert.equal(ctx.state, "running");
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(ctx.state, "suspended");
+  assert.equal(ctx.suspend.mock.callCount(), 1);
+});
+
+test("a failed decode idles only its own silent graph", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ctx = mixer.context;
+  ctx.state = "running";
+  ctx.suspend = t.mock.fn();
+  const fail = () => mixer.load([{ stem: "vocals", url: "missing" }], 30);
+  await assert.rejects(fail(), /404/);
+  t.mock.timers.tick(10000);
+  assert.equal(ctx.suspend.mock.callCount(), 1);
+  await assert.rejects(fail(), /404/);
+  t.mock.timers.tick(9999);
+  await mixer.load([{ stem: "vocals", url: "next" }], 30);
+  assert.ok(await mixer.play());
+  t.mock.timers.tick(15000);
+  assert.equal(ctx.suspend.mock.callCount(), 1);
+});
+
+test("a failed stream start can retry before or during device suspension", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ctx = mixer.context;
+  ctx.state = "running";
+  const pending = Promise.withResolvers();
+  ctx.suspend = t.mock.fn(() => pending.promise);
+  const elements = streamTracks(mixer);
+  const play = elements[0].play;
+  const fail = () => { throw new Error("offline"); };
+  elements[0].play = fail;
+  await assert.rejects(mixer.play(), /offline/);
+  t.mock.timers.tick(9999);
+  elements[0].play = play;
+  assert.ok(await mixer.play());
+  t.mock.timers.tick(20000);
+  assert.equal(ctx.suspend.mock.callCount(), 0);
+  mixer.pause();
+  elements[0].play = fail;
+  await assert.rejects(mixer.play(), /offline/);
+  t.mock.timers.tick(10000);
+  elements[0].play = play;
+  const retry = mixer.play();
+  await settle();
+  assert.equal(ctx.suspend.mock.callCount(), 1);
+  assert.ok(elements.every((el) => !el.running));
+  pending.resolve();
+  assert.ok(await retry);
+  assert.ok(elements.every((el) => el.running));
+});
+
 test("first play sets the current mix before starting a suspended preview", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const ctx = mixer.context;
