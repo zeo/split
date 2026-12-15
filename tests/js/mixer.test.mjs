@@ -697,3 +697,40 @@ test("closing mid-decode discards ready lanes without releasing a replacement's 
   assert.equal(mixer.channels.get("slow").buffer, replacement);
   assert.equal(await mixer.play(), true);
 });
+
+test("failed previews release ready and late PCM without touching an already playing retry", async (t) => {
+  const fail = Promise.withResolvers(), delayed = Promise.withResolvers();
+  const ready = stereoBuffer(), late = stereoBuffer(), retry = stereoBuffer();
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url === "bad") return fail.promise;
+    return { ok: true, arrayBuffer: async () => url };
+  });
+  const results = { ready, late: delayed.promise, retry };
+  mixer.context.decodeAudioData = (url) => results[url];
+  const loading = mixer.load(["ready", "late", "bad"].map((stem) => ({ stem, url: stem })), 10);
+  await settle();
+  assert.equal(mixer.channels.get("ready").buffer, ready);
+  fail.resolve({ ok: false, status: 404 });
+  await assert.rejects(loading, /bad track answered 404/);
+  assert.ok(ready.samples.every((s) => !s.byteLength));
+  assert.equal(await mixer.load([{ stem: "late", url: "retry" }], 10), true);
+  assert.equal(await mixer.play(), true);
+  delayed.resolve(late);
+  await settle();
+  assert.ok(late.samples.every((s) => !s.byteLength));
+  assert.ok(retry.samples.every((s) => s.byteLength === 64));
+  assert.equal(mixer.channels.get("late").buffer, retry);
+  assert.equal(mixer.playing, true);
+});
+
+test("closing before the first decode finishes releases its private samples too", async (t) => {
+  const delayed = Promise.withResolvers();
+  const late = stereoBuffer();
+  t.mock.method(mixer.context, "decodeAudioData", () => delayed.promise);
+  const loading = mixer.load([{ stem: "first", url: "first" }], 10);
+  await settle();
+  mixer.dispose();
+  delayed.resolve(late);
+  assert.equal(await loading, false);
+  assert.ok(late.samples.every((s) => !s.byteLength));
+});

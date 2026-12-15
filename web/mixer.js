@@ -135,7 +135,12 @@ export class Mixer {
         const bytes = await response.arrayBuffer();
         if (generation !== this.generation) return;
         const buffer = await context.decodeAudioData(bytes);
-        if (generation !== this.generation) return;
+        // Decoding cannot be aborted. This late result never reached a
+        // source, even if a replacement session has already started playing.
+        if (generation !== this.generation) {
+          discardSamples(buffer);
+          return;
+        }
         channel.buffer = buffer;
       }
       if (generation === this.generation) onReady?.(stem);
@@ -150,7 +155,10 @@ export class Mixer {
         this.generation++;
         requests.abort();
         this.starting = null;
-        for (const channel of this.channels.values()) channel.buffer = null;
+        for (const channel of this.channels.values()) {
+          if (channel.buffer && !this.samplesUsed) discardSamples(channel.buffer);
+          channel.buffer = null;
+        }
       }
       throw error;
     } finally {
