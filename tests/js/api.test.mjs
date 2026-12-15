@@ -219,3 +219,34 @@ test("browser and direct links only receive offers after the initial snapshot", 
     assert.ok(takeOffer(state, 8));
   }
 });
+
+test("unchanged catalog refreshes keep controls attached and supersede stale changes", async (t) => {
+  const calls = [], applied = [];
+  t.mock.method(api, "get", (url) => {
+    const call = Promise.withResolvers();
+    calls.push({ ...call, url });
+    return call.promise;
+  });
+  const refresh = catalogUpdates((data) => applied.push(data));
+  const first = refresh();
+  const original = { revision: "a", tasks: ["vocals"] };
+  assert.equal(calls[0].url, "/api/catalog");
+  calls[0].resolve(original);
+  await first;
+  const stale = refresh(), same = refresh();
+  assert.equal(calls[2].url, "/api/catalog?known=a");
+  calls[2].resolve({ revision: "a" });
+  await same;
+  calls[1].resolve({ revision: "b" });
+  await stale;
+  assert.deepEqual(applied, [original]);
+
+  // A later matching result can also arrive *after* another refresh applied.
+  const changed = refresh(), restored = refresh();
+  const updated = { revision: "b", tasks: ["drums"] };
+  calls[3].resolve(updated);
+  await changed;
+  calls[4].resolve({ revision: "a" });
+  await restored;
+  assert.deepEqual(applied, [original, updated, original]);
+});

@@ -27,12 +27,18 @@ export const api = {
 // A job completion and a model action can refresh the catalog at the same time.
 // Only a successful refresh supersedes the ones started before it.
 export function catalogUpdates(apply) {
-  let requested = 0, applied = 0;
+  let requested = 0, applied = 0, current;
   return async () => {
     const revision = ++requested;
-    const catalog = await api.get("/api/catalog");
+    // A matching reply refers to the catalog we asked about, which may
+    // no longer be the one on screen if two refreshes overlapped.
+    const base = current;
+    const url = base?.revision ? "/api/catalog?known=" + encodeURIComponent(base.revision) : "/api/catalog";
+    const data = await api.get(url);
     if (revision < applied) return;
-    apply(catalog);
+    const catalog = base?.revision && data.revision === base.revision ? base : data;
+    if (catalog !== current) apply(catalog);
+    current = catalog;
     applied = revision;
   };
 }

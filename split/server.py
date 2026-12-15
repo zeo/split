@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -18,7 +19,7 @@ from pathlib import Path
 from tempfile import SpooledTemporaryFile
 from weakref import WeakValueDictionary
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
@@ -211,15 +212,24 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
             headers={"Cache-Control": "no-store"},
         )
 
+    # Task definitions are fixed for the life of this app. A restarted
+    # server always sends a complete catalog even if disk sizes match.
+    catalog_epoch = secrets.token_bytes(16)
+
     @app.get("/api/catalog")
-    def get_catalog() -> dict:
-        data = catalog.public()
-        for model_id, state in weights.status().items():
-            data["models"][model_id].update(state)
-        data["formats"] = list(media.FORMATS)
+    def get_catalog(response: Response, known: str = "") -> dict:
+        response.headers["Cache-Control"] = "no-store"
+        status = weights.status()
         leftovers = weights.unused()
-        data["unused"] = {"count": len(leftovers), "size": sum(p.stat().st_size for p in leftovers)}
-        return data
+        unused = {"count": len(leftovers), "size": sum(p.stat().st_size for p in leftovers)}
+        state = json.dumps([status, unused]).encode()
+        tag = hashlib.blake2b(state, salt=catalog_epoch, digest_size=16).hexdigest()
+        if known == tag:
+            return {"revision": tag}
+        data = catalog.public()
+        for model_id, state in status.items():
+            data["models"][model_id].update(state)
+        return data | {"formats": list(media.FORMATS), "unused": unused, "revision": tag}
 
     @app.get("/api/system")
     def system() -> dict:

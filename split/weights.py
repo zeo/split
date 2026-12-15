@@ -115,7 +115,7 @@ def unused() -> list[Path]:
     """Files in the models folder that no catalog model names: older checkpoints and caches."""
     names = file_names()
     keep = names | {_ledger_path().name} | {f"{name}.{tail}" for name in names for tail in ("part", "lock")}
-    return sorted(p for p in paths.models_dir().iterdir() if p.is_file() and p.name not in keep)
+    return sorted(p for p in paths.models_dir().iterdir() if p.name not in keep and p.is_file())
 
 
 def remove_unused() -> int:

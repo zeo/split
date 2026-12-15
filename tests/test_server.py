@@ -639,3 +639,33 @@ def test_a_mixdown_sums_the_lanes_at_their_gains(client, tmp_path):
 
     for gains in ["vocals:loud", "drums:1", "vocals:-1", "vocals:nan", "vocals:3", "vocals:0", ""]:
         assert client.get(url, params={"gains": gains}).status_code == 400, gains
+
+
+def test_catalog_refresh_checks_disk_and_invalidates_across_restarts(client, make_jobs):
+    from split import paths
+
+    url = "/api/catalog"
+    original = client.get(url).json()
+    tag = original["revision"]
+    matched = client.get(url, params={"known": tag})
+    assert matched.json() == {"revision": tag}
+    assert matched.headers["cache-control"] == "no-store"
+
+    folder = paths.models_dir()
+    part = folder / "BS-Roformer-SW.ckpt.part"
+    part.write_bytes(b"partial")
+    partial = client.get(url, params={"known": tag}).json()
+    assert partial["models"]["sw"]["stored"] == len(b"partial")
+    assert partial["revision"] != tag
+
+    (folder / "leftover.ckpt").write_bytes(b"old")
+    changed = client.get(url, params={"known": partial["revision"]}).json()
+    assert changed["unused"] == {"count": 1, "size": 3}
+    assert changed["revision"] != partial["revision"]
+    assert client.get(url).json() == changed
+
+    with TestClient(create_app(jobs=make_jobs()), base_url="http://127.0.0.1") as restarted:
+        fresh = restarted.get(url, params={"known": changed["revision"]}).json()
+    assert fresh["revision"] != changed["revision"]
+    assert fresh["tasks"] == changed["tasks"]
+    assert fresh["models"] == changed["models"]
