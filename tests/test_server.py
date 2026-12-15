@@ -1098,3 +1098,33 @@ def test_compact_progress_repeats_labels_on_change_and_after_snapshots(make_jobs
                 await tick(False, fraction=0.99)
 
         asyncio.run(exercise())
+
+
+def test_disconnected_idle_stream_releases_its_waiter(client, monkeypatch):
+    jobs = client.jobs
+    with jobs.lock:
+        assert jobs.lock.wait_for(lambda: jobs.supervisor.device is not None, timeout=5)
+    monkeypatch.setattr(jobs, "wait", lambda *_: pytest.fail("idle streams must not occupy executor threads"))
+    request = AsyncMock()
+    request.is_disconnected.return_value = False
+    events = next(route.endpoint for route in client.app.routes if route.path == "/api/events")
+
+    async def exercise():
+        stream = (await events(request, compact=True)).body_iterator
+        async with aclosing(stream):
+            assert (await anext(stream)).startswith("data: ")
+            waiting = asyncio.create_task(anext(stream))
+            async with asyncio.timeout(3):
+                while not jobs._listeners:
+                    await asyncio.sleep(0.01)
+            waiting.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiting
+            assert not jobs._listeners
+        jobs.offer(["another.wav"])
+        again = (await events(request, compact=True)).body_iterator
+        async with aclosing(again):
+            data = json.loads((await anext(again)).removeprefix("data: "))
+            assert data["opened"]["paths"] == ["another.wav"]
+
+    asyncio.run(exercise())

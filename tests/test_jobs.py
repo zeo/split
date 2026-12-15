@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import io
 import json
@@ -521,3 +522,38 @@ def test_first_sweep_handles_loaded_records_even_before_start(make_jobs, tmp_pat
     later = make_jobs(root=jobs.root)
     assert later.sweep(now=job["created"] + 30 * 86400) == 1
     assert later.list() == []
+
+
+def test_async_wait_notifies_every_listener_and_releases_cancelled_ones(make_jobs):
+    jobs = make_jobs()
+
+    async def exercise():
+        initial = await jobs.wait_async((-1, -1), 0)
+        assert initial == (0, 0)
+        assert await jobs.wait_async(initial, 0.001) == initial
+        assert not jobs._listeners
+        first, second, lost = [asyncio.create_task(jobs.wait_async(initial, 5)) for _ in range(3)]
+        await asyncio.sleep(0)
+        assert len(jobs._listeners) == 3
+        lost.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await lost
+        assert len(jobs._listeners) == 2
+
+        def publish():
+            with jobs.lock:
+                jobs._progressed()
+                jobs._changed()
+                jobs._progressed()
+
+        await asyncio.to_thread(publish)
+        assert await first == await second == (1, 2)
+        assert not jobs._listeners
+        assert await jobs.wait_async(initial, 0) == (1, 2)
+        pending = asyncio.create_task(jobs.wait_async((1, 2), 5))
+        await asyncio.sleep(0)
+        await asyncio.to_thread(jobs._note, {"type": "ready", "device": {"kind": "cpu"}})
+        assert await pending == (2, 2)
+        assert not jobs._listeners
+
+    asyncio.run(exercise())

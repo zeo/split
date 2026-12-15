@@ -132,6 +132,7 @@ class Jobs:
         self.root.mkdir(parents=True, exist_ok=True)
         self.supervisor = supervisor or Supervisor()
         self.lock = threading.Condition()
+        self._listeners: set[Callable[[], None]] = set()
         self.records: dict[str, dict] = {}
         self.downloads: dict[str, dict] = {}
         self.pending: deque[tuple[str, str]] = deque()
@@ -156,7 +157,7 @@ class Jobs:
     def stop(self) -> None:
         with self.lock:
             self._stopping = True
-            self.lock.notify_all()
+            self._notify()
         self.supervisor.stop()
 
     # records
@@ -185,13 +186,21 @@ class Jobs:
                     job_dir.rmdir()
             raise
 
+    def _notify(self) -> None:
+        self.lock.notify_all()
+        # One wake per listener, even if a batch publishes many changes
+        # before the HTTP loop gets a chance to take its next snapshot.
+        while self._listeners:
+            wake = self._listeners.pop()
+            wake()
+
     def _changed(self) -> None:
         self.version += 1
-        self.lock.notify_all()
+        self._notify()
 
     def _progressed(self) -> None:
         self.tick += 1
-        self.lock.notify_all()
+        self._notify()
 
     def touch(self) -> None:
         """Wake event listeners when something outside the queue changed what the page shows."""
@@ -303,7 +312,7 @@ class Jobs:
                 self._finish(record, "cancelled")
             else:
                 self.cancel_requested = True
-                self.lock.notify_all()
+                self._notify()
             return True
 
     def delete(self, job_id: str) -> bool:
@@ -348,6 +357,31 @@ class Jobs:
             if (self.version, self.tick) == seen:
                 self.lock.wait(timeout)
             return self.version, self.tick
+
+    async def wait_async(self, seen: tuple[int, int], timeout: float) -> tuple[int, int]:
+        """Wait for a stream update without parking a thread after a disconnect."""
+        import asyncio
+
+        with self.lock:
+            if (self.version, self.tick) != seen:
+                return self.version, self.tick
+            loop = asyncio.get_running_loop()
+            ready = asyncio.Event()
+
+            def wake() -> None:
+                # The worker may finish as the HTTP loop shuts down.
+                with contextlib.suppress(RuntimeError):
+                    loop.call_soon_threadsafe(ready.set)
+
+            self._listeners.add(wake)
+        try:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(ready.wait(), timeout)
+        finally:
+            with self.lock:
+                self._listeners.discard(wake)
+                current = self.version, self.tick
+        return current
 
     def progress(self) -> dict:
         """Just the moving numbers of running work, for the many updates between structural changes."""

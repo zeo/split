@@ -413,7 +413,7 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
 
             seen = (-1, -1)
             while not await request.is_disconnected():
-                latest = await asyncio.to_thread(store().wait, seen, 15.0)
+                latest = await store().wait_async(seen, 15.0)
                 if latest == seen:
                     yield ": idle\n\n"
                     continue
