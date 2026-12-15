@@ -512,10 +512,19 @@ class Jobs:
                 logging.getLogger(__name__).exception("the queue failed on %s %s", kind, key)
                 self._abandon(kind, key, traceback.format_exc())
 
+    def _discard_work(self, job_id: str) -> None:
+        # Only the supervisor can finish a running job. Keep it running
+        # (and thus undeletable) without blocking queue reads during cleanup.
+        shutil.rmtree(self.job_dir(job_id) / "work", ignore_errors=True)
+
     def _abandon(self, kind: str, key: str, trace: str) -> None:
         """Fail the item that broke the loop, so the queue moves on instead of stalling for good."""
         # the worker may still be busy with the request, and the next one must not queue behind it
         self.supervisor.kill()
+        if kind == "job":
+            record = self.get(key)
+            if record and record["status"] == "running":
+                self._discard_work(key)
         with self.lock:
             self.current = None
             state = self.records.get(key) if kind == "job" else self.downloads.get(key)
@@ -582,6 +591,8 @@ class Jobs:
                 self._progressed()
 
         result = self._exchange(request, on_event)
+        if result["type"] != "done":
+            self._discard_work(job_id)
         with self.lock:
             self.current = None
             if result["type"] == "done":
@@ -595,7 +606,6 @@ class Jobs:
                     original=result.get("original"),
                 )
             else:
-                shutil.rmtree(self.root / job_id / "work", ignore_errors=True)
                 if result["type"] == "cancelled":
                     self._finish(record, "cancelled")
                 else:

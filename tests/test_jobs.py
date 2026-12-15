@@ -184,8 +184,47 @@ def test_a_broken_reply_fails_one_job_and_the_queue_goes_on(make_jobs, tmp_path)
     broken = wait_for(jobs, jobs.submit(spec(tmp_path / "a.wav"))["id"])
     assert (broken["status"], broken["error_kind"]) == ("error", "internal")
     assert "KeyError" in (jobs.job_dir(broken["id"]) / "error.log").read_text(encoding="utf-8")
+    assert not (jobs.job_dir(broken["id"]) / "work").exists()
     jobs.supervisor.behaviour = "finish"
     assert wait_for(jobs, jobs.submit(spec(tmp_path / "b.wav"))["id"])["status"] == "done"
+
+
+@pytest.mark.parametrize("reply", ["fail", "garbled"])
+def test_failed_job_cleanup_keeps_queue_readable_and_retry_input(make_jobs, tmp_path, monkeypatch, reply):
+    jobs = make_jobs(reply)
+    source = tmp_path / "song.wav"
+    source.write_bytes(b"fixture")
+    upload = jobs.store_upload(source)
+    record = jobs.submit(spec(source), upload=upload)
+    key = record["id"]
+    started = threading.Event()
+    release = threading.Event()
+    cleanup = jobs._discard_work
+
+    def wait_for_cleanup(job_id):
+        started.set()
+        release.wait(5)
+        cleanup(job_id)
+
+    monkeypatch.setattr(jobs, "_discard_work", wait_for_cleanup)
+    jobs.start()
+    try:
+        assert started.wait(3)
+        assert jobs.lock.acquire(blocking=False)
+        try:
+            assert jobs.get(key)["status"] == "running"
+            with pytest.raises(RuntimeError, match="Cancel"):
+                jobs.delete(key)
+        finally:
+            jobs.lock.release()
+    finally:
+        release.set()
+    assert wait_for(jobs, key)["status"] == "error"
+    assert not (jobs.job_dir(key) / "work").exists()
+    assert upload.read_bytes() == b"fixture"
+    jobs.supervisor.behaviour = "finish"
+    assert wait_for(jobs, jobs.retry(key)["id"])["status"] == "done"
+    assert upload.read_bytes() == source.read_bytes()
 
 
 def test_quitting_mid_job_reads_as_interrupted(make_jobs, tmp_path):
