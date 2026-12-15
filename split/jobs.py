@@ -34,6 +34,26 @@ def _now() -> float:
     return time.time()
 
 
+def _compact_jobs(jobs: list[dict], previous: dict[tuple[str, str], int]) -> list[dict | int]:
+    """Replace unchanged jobs with their positions in this stream's last snapshot."""
+    # Queued and terminal records are immutable within a status. Retry gets
+    # a new id. Running jobs can change between ticks, so always send them.
+    rows = []
+    positions = {}
+    for index, job in enumerate(jobs):
+        status = job["status"]
+        if status == "queued" or status in FINISHED:
+            key = (job["id"], status)
+            positions[key] = index
+            if key in previous:
+                rows.append(previous[key])
+                continue
+        rows.append(job.copy())
+    previous.clear()
+    previous.update(positions)
+    return rows
+
+
 class Supervisor:
     """Owns the worker process; restarts it after a cancel or a crash."""
 
@@ -218,9 +238,13 @@ class Jobs:
             record = self.records.get(job_id)
             return dict(record) if record else None
 
+    def _ordered(self) -> list[dict]:
+        # Live records: callers hold the lock and copy only the rows they return.
+        return sorted(self.records.values(), key=lambda r: r["created"], reverse=True)
+
     def list(self) -> list[dict]:
         with self.lock:
-            return sorted((dict(r) for r in self.records.values()), key=lambda r: r["created"], reverse=True)
+            return [r.copy() for r in self._ordered()]
 
     def job_dir(self, job_id: str) -> Path:
         return self.root / job_id
@@ -299,11 +323,11 @@ class Jobs:
                 },
             }
 
-    def snapshot(self) -> dict:
+    def snapshot(self, previous: dict[tuple[str, str], int] | None = None) -> dict:
         with self.lock:
             return {
                 "version": self.version,
-                "jobs": self.list(),
+                "jobs": self.list() if previous is None else _compact_jobs(self._ordered(), previous),
                 "downloads": dict(self.downloads),
                 "device": self.supervisor.device,
                 "fatal": self.supervisor.fatal,

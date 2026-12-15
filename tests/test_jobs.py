@@ -291,3 +291,25 @@ def test_progress_does_not_scan_queue_or_history(make_jobs, tmp_path):
     assert jobs.cancel(second)
     wait_for(jobs, second)
     assert jobs.progress()["jobs"] == {}
+
+
+def test_snapshot_copies_mutable_rows_and_never_alters_queue(make_jobs):
+    jobs = make_jobs()
+    previous = {}
+    queued = {"id": "a", "status": "queued", "created": 3}
+    running = {"id": "b", "status": "running", "created": 1, "fraction": 0.1}
+    jobs.records = {"b": running, "a": queued}
+    first = jobs.snapshot(previous)["jobs"]
+    assert first == jobs.list() == [queued, running]
+    assert all(row is not jobs.records[row["id"]] for row in first)
+
+    running["fraction"] = 0.5
+    changed = jobs.snapshot(previous)["jobs"]
+    assert changed == [0, running]
+    assert first[1]["fraction"] == 0.1
+    queued["status"] = "cancelled"
+    running.update(status="error", error="failed")
+    assert jobs.snapshot(previous)["jobs"] == [queued, running]
+    assert jobs.snapshot(previous)["jobs"] == [0, 1]
+    assert jobs.snapshot()["jobs"] == [queued, running]
+    assert changed[1]["status"] == "running"

@@ -17,6 +17,7 @@ from conftest import wait_for
 from fastapi.testclient import TestClient
 
 from split import server
+from split.jobs import _compact_jobs
 from split.server import create_app, safe_name
 
 TOKEN = "test-token"
@@ -79,21 +80,21 @@ def test_compact_jobs_follow_reordering_transitions_and_removal():
     done = {"id": "b", "status": "done"}
     running = {"id": "c", "status": "running", "fraction": 0.1}
     first = [queued, done, running]
-    server._compact_jobs(first, previous)
+    first = _compact_jobs(first, previous)
     assert first == [queued, done, running]
 
     later = running | {"fraction": 0.5}
     retry = queued | {"id": "d"}
     changed = [retry, later, done, queued]
-    server._compact_jobs(changed, previous)
+    changed = _compact_jobs(changed, previous)
     assert changed == [retry, later, 1, 0]
 
     cancelled = queued | {"status": "cancelled"}
     failed = running | {"status": "error", "error": "failed"}
     final = [retry, failed, cancelled]
-    server._compact_jobs(final, previous)
+    final = _compact_jobs(final, previous)
     assert final == [0, failed, cancelled]
-    server._compact_jobs([], previous)
+    assert _compact_jobs([], previous) == []
     assert not previous
 
 

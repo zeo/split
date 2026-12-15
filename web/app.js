@@ -506,7 +506,7 @@ function jobRow(id) {
   actions.className = "job-actions";
   row.append(dot, name, task, status, actions);
   registerRow(row, id);
-  return { row, name, task, bar: null, text, actions, status: null, selected: null, label: null, percent: null, message: null };
+  return { row, name, task, bar: null, text, actions, job: null, status: null, selected: null, label: null, percent: null, message: null };
 }
 
 function setText(node, value) {
@@ -519,6 +519,10 @@ function fillJobRow(entry, job) {
     entry.row.classList.toggle("selected", selected);
     entry.selected = selected;
   }
+  // Compact queue events reuse unchanged records. Selection can still change
+  // locally, the catalog can relabel a task and progress mutates running jobs.
+  if (entry.job === job && job.status !== "running" && entry.label?.tasks === state.catalog.tasks) return;
+  entry.job = job;
   setText(entry.name, job.name);
   updateTaskLabel(entry, job, state.catalog.tasks, taskLine);
   updateJobBar(entry, job);

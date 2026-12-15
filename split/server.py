@@ -25,7 +25,7 @@ from starlette.background import BackgroundTask
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import __version__, catalog, media, paths, weights
-from .jobs import FINISHED, Jobs
+from .jobs import Jobs
 from .updates import UpdateError, Updates
 
 TOKEN_HEADER = "x-split-token"
@@ -148,22 +148,6 @@ def _reveal(target: Path) -> None:
         subprocess.Popen(["xdg-open", str(target if target.is_dir() else target.parent)])
 
 
-def _compact_jobs(jobs: list, previous: dict[tuple[str, str], int]) -> None:
-    """Replace unchanged jobs with their positions in this stream's last snapshot."""
-    # Queued and terminal records are immutable within a status. Retry gets
-    # a new id. Running jobs can change between ticks, so always send them.
-    positions = {}
-    for index, job in enumerate(jobs):
-        status = job["status"]
-        if status == "queued" or status in FINISHED:
-            key = (job["id"], status)
-            positions[key] = index
-            if key in previous:
-                jobs[index] = previous[key]
-    previous.clear()
-    previous.update(positions)
-
-
 def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Updates | None = None) -> FastAPI:
     token = token or secrets.token_urlsafe(24)
     holder: dict = {}
@@ -198,10 +182,7 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
         return holder["jobs"]
 
     def snapshot(previous: dict | None = None) -> dict:
-        data = store().snapshot() | {"update": holder["updates"].snapshot()}
-        if previous is not None:
-            _compact_jobs(data["jobs"], previous)
-        return data
+        return store().snapshot(previous) | {"update": holder["updates"].snapshot()}
 
     def guard(request: Request) -> None:
         # a custom header forces a cors preflight, which this server never approves
