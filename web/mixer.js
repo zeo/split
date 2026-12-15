@@ -337,12 +337,8 @@ export class Mixer {
     this.audioRequests?.abort();
     this.audioRequests = null;
     this.halt();
-    let discarded = false;
     for (const channel of this.channels.values()) {
-      if (channel.buffer && !this.samplesUsed) {
-        discardSamples(channel.buffer);
-        discarded = true;
-      }
+      if (channel.buffer && !this.samplesUsed) discardSamples(channel.buffer);
       channel.buffer = null;
       channel.gain.disconnect();
       channel.analyser.disconnect();
@@ -350,9 +346,9 @@ export class Mixer {
     }
     this.channels.clear();
     this.samplesUsed = false;
-    if (discarded && this.context?.close) {
-      // Drop the abandoned graph synchronously. A late close must never
-      // clear a replacement preview or prevent it from opening.
+    if (this.context?.close) {
+      // A silent graph can still run the audio device after playback.
+      // Detach it now so a late close cannot affect the next preview.
       const context = this.context;
       this.context = this.master = null;
       closeContext(context);

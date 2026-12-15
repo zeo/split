@@ -486,7 +486,11 @@ test("long previews still stream through media elements without fetching buffers
   assert.deepEqual(elements.map((node) => node.src), ready);
   await mixer.play();
   assert.ok(elements.every((node) => node.running));
+  const close = t.mock.fn();
+  mixer.context.close = close;
   mixer.dispose();
+  assert.equal(close.mock.callCount(), 1);
+  assert.equal(mixer.context, null);
   assert.ok(elements.every((node) => !node.running && node.src === ""));
 });
 
@@ -657,6 +661,28 @@ test("never read back samples acquired for playback, even after pause; cleanup r
   mixer.channels.get("next").buffer = track;
   mixer.dispose();
   assert.ok(track.samples.every((s) => !s.byteLength));
+});
+
+test("pause keeps a played graph ready; disposal closes it without waiting to reopen", async (t) => {
+  const closed = Promise.withResolvers();
+  const old = mixer.context;
+  old.close = t.mock.fn(() => closed.promise);
+  assert.ok(await mixer.play());
+  mixer.pause();
+  assert.equal(old.close.mock.callCount(), 0);
+  assert.ok(await mixer.play());
+  mixer.dispose();
+  mixer.dispose();
+  assert.equal(old.close.mock.callCount(), 1);
+  assert.equal(mixer.context, null);
+  assert.ok(await mixer.load([{ stem: "next", url: "next" }], 30));
+  const replacement = mixer.context;
+  assert.notEqual(replacement, old);
+  assert.ok(await mixer.play());
+  closed.resolve();
+  await settle();
+  assert.equal(mixer.context, replacement);
+  assert.equal(mixer.playing, true);
 });
 
 test("discard during a pending start never touches the replacement graph", async () => {
