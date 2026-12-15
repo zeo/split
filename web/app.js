@@ -99,9 +99,16 @@ function radio(container, items, current, onPick) {
 }
 
 function pickTask(id) {
+  const changed = id !== state.task;
   state.task = id;
+  // Clicking the current task can still commit a choice from a deep link.
   persist();
-  renderRail();
+  if (!changed || !state.catalog) return;
+  for (const button of $("tasks").querySelectorAll("button")) {
+    const checked = String(button.value === id);
+    if (button.getAttribute("aria-checked") !== checked) button.setAttribute("aria-checked", checked);
+  }
+  renderPlan();
 }
 
 function renderTasks() {
@@ -117,6 +124,7 @@ function renderTasks() {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "nav-item";
+      button.value = task.id;
       button.setAttribute("role", "radio");
       button.setAttribute("aria-checked", String(task.id === state.task));
       button.title = task.blurb;
@@ -158,6 +166,10 @@ function renderTier() {
     renderFirstRun();
     renderRoute();
   });
+  renderTierDetails(task, tier);
+}
+
+function renderModes() {
   radio($("modes"), MODES, currentMode().id, (id, button) => {
     state.mode = id;
     persist();
@@ -165,7 +177,6 @@ function renderTier() {
     $("mode-blurb").textContent = currentMode().blurb;
     renderRoute();
   });
-  renderTierDetails(task, tier);
 }
 
 function renderTierDetails(task, tier = currentTier(task)) {
@@ -231,14 +242,21 @@ function renderStems() {
   $("lead-back").checked = splitting(task);
 }
 
+const outputSpec = () => `${state.format} ${FORMAT_BITS[state.format]}`;
+
 function renderFormats() {
   const formats = state.catalog.formats.map((id) => ({ id, label: id.toUpperCase() }));
-  radio($("formats"), formats, state.format, (id) => {
+  radio($("formats"), formats, state.format, (id, button) => {
+    const changed = state.format !== id;
     state.format = id;
     persist();
-    renderFormats();
-    // Only the spec changes with the format. A full rail refresh draws the route itself.
-    renderSpec(currentTask(), currentTier());
+    if (!changed) return;
+    checkRadio($("formats"), button);
+    $("format-note").textContent = FORMAT_NOTES[id];
+    // The chosen models, scores and licenses did not change.
+    const output = $("spec-output");
+    output.textContent = output.title = outputSpec();
+    $("format-meta").textContent = FORMAT_BITS[id];
   });
   $("format-note").textContent = FORMAT_NOTES[state.format];
 }
@@ -321,7 +339,7 @@ function renderSpec(task, tier) {
     ["published sdr", best ? `${best[1].toFixed(2)} dB ${best[0]}` : "not published"],
     ["weights", missing ? `${megabytes(missing)} to fetch` : `${megabytes(size)} ready`, missing ? "warn" : ""],
     ["license", licenses.join(", ")],
-    ["output", `${state.format} ${FORMAT_BITS[state.format]}`],
+    ["output", outputSpec()],
   ];
   const spec = $("intake-spec");
   spec.replaceChildren();
@@ -332,6 +350,7 @@ function renderSpec(task, tier) {
     const dd = document.createElement("dd");
     dd.textContent = value;
     dd.title = value;
+    if (term === "output") dd.id = "spec-output";
     if (tone) dd.className = tone;
     cell.append(dt, dd);
     spec.append(cell);
@@ -342,11 +361,11 @@ function renderSpec(task, tier) {
   $("format-meta").textContent = FORMAT_BITS[state.format];
 }
 
-function renderRail() {
-  renderTasks();
+// Tasks, modes and file formats are independent of the selected plan.
+// Keep the controls attached while changing tasks or splitting vocals.
+function renderPlan() {
   renderTier();
   renderStems();
-  renderFormats();
   renderFirstRun();
   renderRoute();
 }
@@ -354,16 +373,13 @@ function renderRail() {
 $("isolate").addEventListener("change", (event) => {
   state.isolate[state.task] = event.target.checked;
   persist();
-  renderTier();
-  renderStems();
-  renderFirstRun();
-  renderRoute();
+  renderPlan();
 });
 
 $("lead-back").addEventListener("change", (event) => {
   state.leadBack[state.task] = event.target.checked;
   persist();
-  renderRail();
+  renderPlan();
 });
 
 /* staging */
@@ -1246,7 +1262,7 @@ document.addEventListener("keydown", (event) => {
   const letter = !event.ctrlKey && !event.metaKey && !event.altKey && event.key.length === 1 ? event.key.toLowerCase() : "";
   const keyed = Object.entries(TASK_KEYS).find(([, key]) => key === letter);
   if (keyed && !state.session) {
-    pickTask(keyed[0]);
+    if (!event.repeat || state.task !== keyed[0]) pickTask(keyed[0]);
     return;
   }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "o") {
@@ -1339,7 +1355,10 @@ $("export-finished").addEventListener("click", async () => {
 
 const refreshCatalog = catalogUpdates((catalog) => {
   state.catalog = catalog;
-  renderRail();
+  renderTasks();
+  renderModes();
+  renderFormats();
+  renderPlan();
   renderStatus(state.snapshot);
   if ($("models-sheet").open) renderModels();
 });
