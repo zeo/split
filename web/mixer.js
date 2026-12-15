@@ -84,6 +84,7 @@ export class Mixer {
 
   restart(at = this.position()) {
     if (this.playing) this.seek(at);
+    else this.warmStart();
   }
 
   ensureContext() {
@@ -116,10 +117,11 @@ export class Mixer {
       const channel = this.channels.get(stem);
       if (this.mode === "media") {
         const element = new Audio();
-        element.preload = "auto";
-        // Leave room for the event stream and UI requests. A long song
-        // can otherwise occupy every connection before all lanes can play.
-        element.src = stems.length >= 5 ? `${url}?preview=true` : url;
+        // Keep only a small head start on crowded sessions until the user
+        // picks a position or plays. Short ranges let every lane get a turn.
+        const crowded = stems.length >= 5;
+        element.preload = crowded ? "metadata" : "auto";
+        element.src = crowded ? `${url}?preview=true` : url;
         context.createMediaElementSource(element).connect(channel.gain);
         channel.element = element;
       } else {
@@ -180,11 +182,23 @@ export class Mixer {
     return Math.min(this.duration, wrap(this.context.currentTime - this.startedAt, this.loop));
   }
 
-  normalizeStart() {
-    if (this.offset >= this.duration - 0.01) this.offset = 0;
+  startPosition() {
+    const at = this.offset >= this.duration - 0.01 ? 0 : this.offset;
     const loop = this.loop;
-    if (loop && (this.offset < loop.start || this.offset >= loop.end)) this.offset = loop.start;
-    return loop;
+    return loop && (at < loop.start || at >= loop.end) ? loop.start : at;
+  }
+
+  // Warm the first paused seek or loop, not every intermediate drag position.
+  // Leave the displayed offset alone until playback actually starts.
+  warmStart() {
+    if (this.mode !== "media" || this.starting) return;
+    const at = this.startPosition();
+    if (!at) return;
+    for (const { element } of this.channels.values()) {
+      if (element?.preload !== "metadata" || element.error) continue;
+      element.currentTime = at;
+      element.preload = "auto";
+    }
   }
 
   async play() {
@@ -195,15 +209,18 @@ export class Mixer {
     try {
       await context.resume();
       if (this.starting !== attempt) return false;
-      const loop = this.normalizeStart();
+      const loop = this.loop;
+      this.offset = this.startPosition();
       if (this.mode === "media") {
         const offset = this.offset;
-        for (const channel of this.channels.values()) channel.element.currentTime = offset;
+        for (const { element } of this.channels.values()) {
+          if (element.currentTime !== offset) element.currentTime = offset;
+        }
         await Promise.all([...this.channels.values()].map(async (c) => c.element.play()));
         if (this.starting !== attempt) return false;
         // A seek or loop edit can arrive while a slow track is still starting.
         if (this.offset !== offset || this.loop !== loop) {
-          this.normalizeStart();
+          this.offset = this.startPosition();
           for (const channel of this.channels.values()) channel.element.currentTime = this.offset;
         }
       } else {
@@ -265,6 +282,7 @@ export class Mixer {
     this.offset = Math.max(0, Math.min(this.duration, seconds));
     this.onPositionChange?.();
     if (wasPlaying) this.play();
+    else this.warmStart();
   }
 
   // called every animation frame by the ui

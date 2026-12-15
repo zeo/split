@@ -501,6 +501,7 @@ test("long previews still stream through media elements without fetching buffers
     assert.ok(await mixer.load(lanes.map((stem) => ({ stem, url: stem })), 1000));
     const expected = count === 4 ? lanes : lanes.map((stem) => stem + "?preview=true");
     assert.deepEqual(elements.map((node) => node.src), expected);
+    assert.ok(elements.every((node) => node.preload === (count === 4 ? "auto" : "metadata")));
     assert.ok(await mixer.play());
     mixer.dispose();
     assert.ok(elements.every((node) => !node.running && node.src === ""));
@@ -519,6 +520,43 @@ function streamTracks(player) {
     return element;
   });
 }
+
+test("metadata streams warm one paused seek; only a changed offset needs another read", async () => {
+  const elements = streamTracks(mixer);
+  const writes = elements.map((element) => {
+    element.preload = "metadata";
+    const times = [];
+    Object.defineProperty(element, "currentTime", {
+      get: () => times.at(-1) ?? 0,
+      set: (value) => times.push(value),
+    });
+    return times;
+  });
+  mixer.seek(0);
+  assert.ok(elements.every((element) => element.preload === "metadata"));
+  mixer.seek(6);
+  assert.ok(elements.every((element) => element.preload === "auto" && !element.running));
+  mixer.seek(7);
+  mixer.seek(8);
+  assert.deepEqual(writes, [[6], [6], [6]]);
+  assert.ok(await mixer.play());
+  assert.deepEqual(writes, [[6, 8], [6, 8], [6, 8]]);
+  mixer.pause();
+  assert.ok(await mixer.play());
+  assert.deepEqual(writes, [[6, 8], [6, 8], [6, 8]]);
+});
+
+test("preparing a streamed loop does not move the playhead or lock in a stale region", async () => {
+  const elements = streamTracks(mixer);
+  for (const element of elements) element.preload = "metadata";
+  mixer.setRegion(5, 9);
+  assert.equal(mixer.position(), 0);
+  assert.ok(elements.every((element) => element.currentTime === 5 && !element.running));
+  mixer.setRegion(15, 20);
+  assert.equal(mixer.position(), 0);
+  assert.ok(await mixer.play());
+  assert.ok(elements.every((element) => element.currentTime === 15 && element.running));
+});
 
 test("a failed stream start pauses all lanes before a gesture retries, even with a late sibling", async () => {
   const elements = streamTracks(mixer);
