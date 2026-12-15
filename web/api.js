@@ -78,7 +78,7 @@ export function takeOffer(state, seq) {
 // and lighter progress events with the running numbers in between
 export function subscribe(onSnapshot, onProgress) {
   const open = () => {
-    const source = new EventSource("/api/events?compact=true&compact_offers=true");
+    const source = new EventSource("/api/events?compact=true&compact_offers=true&compact_progress=true");
     // Each stream starts fresh. Integers refer to unchanged rows in the
     // preceding snapshot, even after additions, removals or reordering.
     let previous = [];
@@ -120,7 +120,16 @@ export function subscribe(onSnapshot, onProgress) {
       onSnapshot(snapshot);
     };
     source.addEventListener("progress", (event) => {
-      if (previous) onProgress(JSON.parse(event.data));
+      if (!previous) return;
+      let tick;
+      try {
+        tick = JSON.parse(event.data);
+      } catch {
+        return reconnect();
+      }
+      // A missed label change would make subsequent numbers misleading.
+      if (!tick?.jobs || !tick.downloads) return reconnect();
+      onProgress(tick);
     });
     source.onerror = reconnect;
   };

@@ -34,7 +34,7 @@ test("stream references follow the previous order and never cross reconnects", (
   const sources = [], snapshots = [], progress = [];
   globalThis.EventSource = class {
     constructor(url) {
-      assert.equal(url, "/api/events?compact=true&compact_offers=true");
+      assert.equal(url, "/api/events?compact=true&compact_offers=true&compact_progress=true");
       sources.push(this);
     }
     close() { this.closed = true; }
@@ -51,9 +51,9 @@ test("stream references follow the previous order and never cross reconnects", (
   const running = { id: "b", status: "running" }, added = { id: "c", status: "queued" };
   a.snapshot([done, waiting]);
   a.snapshot([added, running, 0]);
-  a.progress({ data: '{"jobs":{"b":{"fraction":0.5}}}' });
+  a.progress({ data: '{"jobs":{"b":{"fraction":0.5}},"downloads":{}}' });
   a.snapshot([2, 0]);
-  assert.deepEqual(progress, [{ jobs: { b: { fraction: 0.5 } } }]);
+  assert.deepEqual(progress, [{ jobs: { b: { fraction: 0.5 } }, downloads: {} }]);
   assert.deepEqual(snapshots.map((s) => s.jobs), [[done, waiting], [added, running, done], [done, added]]);
   assert.equal(snapshots[2].jobs[0], snapshots[0].jobs[0]);
   assert.equal(snapshots[2].device, "cpu");
@@ -323,4 +323,29 @@ test("unchanged catalog refreshes keep controls attached and supersede stale cha
   calls[4].resolve({ revision: "a" });
   await restored;
   assert.deepEqual(applied, [original, updated, original]);
+});
+
+test("a broken progress event reconnects before any more partial updates", (t) => {
+  const sources = [], received = [];
+  globalThis.EventSource = class {
+    constructor() { sources.push(this); }
+    close() { this.closed = true; }
+    addEventListener(name, callback) { this[name] = callback; }
+  };
+  t.after(() => { delete globalThis.EventSource; });
+  const timer = t.mock.method(globalThis, "setTimeout", () => {});
+  subscribe(() => {}, (tick) => received.push(tick));
+  const tick = { data: '{"jobs":{"a":{"fraction":0.7}},"downloads":{}}' };
+  const full = { data: '{"jobs":[{"id":"a","status":"running"}],"opened":{"seq":0,"paths":[],"error":null}}' };
+  for (const bad of ["{", "null", '{"jobs":{}}']) {
+    const source = sources.at(-1);
+    source.onmessage(full);
+    source.progress({ data: bad });
+    assert.ok(source.closed);
+    source.progress(tick);
+    timer.mock.calls.at(-1).arguments[0]();
+  }
+  sources.at(-1).onmessage(full);
+  sources.at(-1).progress(tick);
+  assert.deepEqual(received, [JSON.parse(tick.data)]);
 });

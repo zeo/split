@@ -375,7 +375,7 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
 
     @app.get("/api/events")
     async def events(
-        request: Request, compact: bool = False, compact_offers: bool = False
+        request: Request, compact: bool = False, compact_offers: bool = False, compact_progress: bool = False
     ) -> StreamingResponse:
         async def stream():
             # Omit repeated JSON whitespace without building a new encoder on every tick.
@@ -383,6 +383,7 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
             # Each connection starts with a self-contained snapshot, including reconnects.
             previous = {} if compact else None
             offered = None
+            previous_label = None
 
             def frame() -> str:
                 # A desktop folder drop can carry hundreds of paths. Remember
@@ -396,6 +397,20 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
                     offered = seq
                 return f"data: {encode(state)}\n\n"
 
+            def progress_frame() -> str:
+                nonlocal previous_label
+                progress = store().progress()
+                # The UI patches the one running job in place. Between snapshots
+                # send its label again only if it (or the running job) changes.
+                if compact_progress:
+                    for key, fields in progress["jobs"].items():
+                        label = (key, fields["phase"], fields["detail"], fields["duration"], fields["device"])
+                        if label == previous_label:
+                            for field in ("phase", "detail", "duration", "device"):
+                                del fields[field]
+                        previous_label = label
+                return f"event: progress\ndata: {encode(progress)}\n\n"
+
             seen = (-1, -1)
             while not await request.is_disconnected():
                 latest = await asyncio.to_thread(store().wait, seen, 15.0)
@@ -404,9 +419,10 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
                     continue
                 # a full snapshot only when the list itself changed; ticks carry the running numbers
                 if latest[0] != seen[0]:
+                    previous_label = None
                     yield frame()
                 else:
-                    yield f"event: progress\ndata: {encode(store().progress())}\n\n"
+                    yield progress_frame()
                 seen = latest
                 await asyncio.sleep(0.1)
 

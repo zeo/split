@@ -471,3 +471,19 @@ test("progress reuses the running slot but never a stale job across snapshots", 
   update(0.5);
   assert.deepEqual(ui.draws, [["a", 0.1], ["a", 0.2], ["a", 0.3], ["a", 0.4]]);
 });
+
+test("number-only ticks retain the last label and clear old phase progress", () => {
+  const ui = progressFixture(true);
+  const fields = { phase: "separate", detail: "Separating", duration: 132, device: "cpu" };
+  const send = (values) => ui.onProgress({ jobs: { a: values }, downloads: {} });
+  send({ ...fields, fraction: 0.1, phase_fraction: 0.2 });
+  send({ fraction: 0.2, phase_fraction: 0.4 });
+  const row = ui.state.snapshot.jobs[0];
+  assert.deepEqual(row, { id: "a", status: "running", ...fields, fraction: 0.2, phase_fraction: 0.4 });
+  send({ ...fields, phase: "encode", detail: "Finishing", fraction: 0.8, phase_fraction: null });
+  send({ fraction: 0.9, phase_fraction: null });
+  ui.hide(false);
+  assert.equal(row.detail, "Finishing");
+  assert.equal(row.phase_fraction, null);
+  assert.deepEqual(ui.draws, [["a", 0.9], ["model", 0]]);
+});

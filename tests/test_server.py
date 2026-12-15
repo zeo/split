@@ -1047,3 +1047,54 @@ def test_system_reads_live_worker_status_without_copying_the_queue(make_jobs, mo
         fatal = {"type": "fatal", "message": "worker unavailable"}
         jobs._note(fatal)
         assert client.get("/api/system").json() == before | {"device": {"kind": "cpu"}, "fatal": fatal}
+
+
+def test_compact_progress_repeats_labels_on_change_and_after_snapshots(make_jobs, monkeypatch, tmp_path):
+    jobs = make_jobs()
+    monkeypatch.setattr(jobs, "start", lambda: None)
+    with TestClient(create_app(jobs=jobs, token=TOKEN), base_url="http://127.0.0.1") as client:
+        song = song_in(tmp_path, "Song.wav")
+        body = {"paths": [str(song)], "task": "vocals"}
+        job = authed(client, "POST", "/api/jobs", json=body).json()["jobs"][0]
+        key = job["id"]
+        jobs.current = key
+        row = jobs.records[key]
+        row.update(status="running", phase="separate", detail="Separating", duration=132, device="cpu")
+        events = next(route.endpoint for route in client.app.routes if route.path == "/api/events")
+        request = AsyncMock()
+        request.is_disconnected.return_value = False
+
+        async def exercise():
+            plain = (await events(request, compact=True)).body_iterator
+            reduced = (await events(request, compact_progress=True)).body_iterator
+            prefix = "event: progress\ndata: "
+
+            async def tick(compact, **changes):
+                with jobs.lock:
+                    row.update(changes)
+                    jobs._progressed()
+                full = json.loads((await anext(plain)).removeprefix(prefix))
+                delta = json.loads((await anext(reduced)).removeprefix(prefix))
+                assert full == jobs.progress()
+                if compact:
+                    assert delta == {
+                        "jobs": {key: {"fraction": row["fraction"], "phase_fraction": row["phase_fraction"]}},
+                        "downloads": {},
+                    }
+                else:
+                    assert delta == full
+
+            async with aclosing(plain), aclosing(reduced):
+                assert await anext(plain) == await anext(reduced)
+                await tick(False, fraction=0.1, phase_fraction=0.2)
+                await tick(True, fraction=0.2, phase_fraction=0.4)
+                await tick(False, detail="Another pass")
+                await tick(False, device=None)
+                await tick(False, duration=135)
+                await tick(False, phase="encode", phase_fraction=None)
+                await tick(True, fraction=0.9)
+                jobs.touch()
+                assert await anext(plain) == await anext(reduced)
+                await tick(False, fraction=0.99)
+
+        asyncio.run(exercise())
