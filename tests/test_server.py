@@ -412,6 +412,46 @@ def test_export_all_writes_every_finished_job_without_overwriting(client, tmp_pa
     assert sorted(p.name for p in export.iterdir()) == ["Song (2) - vocals.wav", "Song - vocals.wav"]
 
 
+def test_export_all_reuses_only_matching_numbers_within_one_request(client, tmp_path, monkeypatch):
+    folder = tmp_path / "export"
+    folder.mkdir()
+    existing = folder / "Song - instrumental.wav"
+    existing.write_bytes(b"other take")
+    both = ["vocals", "instrumental"]
+    selections = [(both, "wav")] * 12 + [(["vocals"], "wav"), (both, "flac")]
+    for index, (stems, fmt) in enumerate(selections):
+        song = song_in(tmp_path / str(index), "Song.wav")
+        spec = {"paths": [str(song)], "task": "vocals", "stems": stems, "format": fmt}
+        job = authed(client, "POST", "/api/jobs", json=spec).json()["jobs"][0]
+        wait_for(client.jobs, job["id"])
+
+    probes = []
+    exists = Path.exists
+
+    def track(path, **kwargs):
+        if path.parent == folder:
+            probes.append(path.name)
+        return exists(path, **kwargs)
+
+    monkeypatch.setattr(Path, "exists", track)
+    files = authed(client, "POST", "/api/export", json={"folder": str(folder)}).json()["files"]
+    assert [Path(file).name for file in files] == [
+        *(f"Song ({i}) - {stem}.wav" for i in range(2, 14) for stem in both),
+        "Song - vocals.wav",
+        "Song - vocals.flac",
+        "Song - instrumental.flac",
+    ]
+    assert probes.count(existing.name) == 1
+    assert len(probes) <= len(files) + 2
+    assert existing.read_bytes() == b"other take"
+
+    # A later export must notice a gap that has opened up independently.
+    for stem in both:
+        (folder / f"Song (4) - {stem}.wav").unlink()
+    again = authed(client, "POST", "/api/export", json={"folder": str(folder)}).json()["files"]
+    assert [Path(file).name for file in again[:2]] == [f"Song (4) - {stem}.wav" for stem in both]
+
+
 def test_export_retries_the_whole_set_if_a_name_is_taken_midway(client, tmp_path, monkeypatch):
     from split import paths
 

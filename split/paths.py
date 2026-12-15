@@ -119,21 +119,44 @@ def readable_size(size: float) -> str:
     return f"{size / 1e9:.1f} GB" if size >= 1e9 else f"{max(1, round(size / 1e6))} MB"
 
 
-def free_stem_names(folder: Path, name: str, stems: list[str], fmt: str) -> dict[str, Path]:
+def free_stem_names(
+    folder: Path, name: str, stems: list[str], fmt: str, numbers: dict | None = None
+) -> dict[str, Path]:
     """Where each stem lands as "name - stem.fmt", numbering the name until nothing would be overwritten."""
-    base, number = name, 1
-    while any((folder / f"{base} - {stem}.{fmt}").exists(follow_symlinks=False) for stem in stems):
+    number = 1
+    if numbers is not None:
+        # Only skip suffixes already tried in this export, for this exact set
+        # of outputs. A different stem selection can use a lower number.
+        key = (folder, name, tuple(stems), fmt)
+        number = numbers.get(key, 1)
+    while True:
+        base = name if number == 1 else f"{name} ({number})"
+        targets = {}
+        for stem in stems:
+            target = folder / f"{base} - {stem}.{fmt}"
+            if target.exists(follow_symlinks=False):
+                break
+            targets[stem] = target
+        else:
+            if numbers is not None:
+                numbers[key] = number + 1
+            return targets
         number += 1
-        base = f"{name} ({number})"
-    return {stem: folder / f"{base} - {stem}.{fmt}" for stem in stems}
 
 
 def export_stems(
-    source_dir: Path, outputs: dict[str, str], folder: Path, name: str, fmt: str, *, temporary: bool = False
+    source_dir: Path,
+    outputs: dict[str, str],
+    folder: Path,
+    name: str,
+    fmt: str,
+    *,
+    temporary: bool = False,
+    numbers: dict | None = None,
 ) -> dict[str, Path]:
     """Claim each filename exclusively. On a collision, retry the whole song with the next free number."""
     while True:
-        targets = free_stem_names(folder, name, list(outputs), fmt)
+        targets = free_stem_names(folder, name, list(outputs), fmt, numbers)
         with ExitStack() as rollback:
             for stem, target in targets.items():
                 source = source_dir / outputs[stem]

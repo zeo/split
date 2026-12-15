@@ -601,14 +601,19 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
         folder = Path((await _body(request)).get("folder") or "")
         return await asyncio.to_thread(export_to, record(job_id), folder)
 
-    def export_to(job: dict, folder: Path) -> dict:
+    def export_to(job: dict, folder: Path, numbers: dict | None = None) -> dict:
         if job["status"] != "done":
             raise HTTPException(409, "Stems are not ready")
         if not folder.is_dir():
             raise HTTPException(400, "Pick a folder that exists")
         try:
             targets = paths.export_stems(
-                store().job_dir(job["id"]), job["outputs"], folder, job["name"], job["format"]
+                store().job_dir(job["id"]),
+                job["outputs"],
+                folder,
+                job["name"],
+                job["format"],
+                numbers=numbers,
             )
         except OSError as exc:
             raise HTTPException(500, f"Could not export {job['name']}: {exc.strerror or exc}") from exc
@@ -623,7 +628,8 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
             raise HTTPException(409, "No finished jobs to export")
 
         def export_all() -> dict:
-            return {"files": [file for job in finished for file in export_to(job, folder)["files"]]}
+            numbers = {} if len({job["name"] for job in finished}) < len(finished) else None
+            return {"files": [file for job in finished for file in export_to(job, folder, numbers)["files"]]}
 
         return await asyncio.to_thread(export_all)
 
