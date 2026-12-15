@@ -268,12 +268,28 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
         return snapshot()
 
     @app.get("/api/events")
-    async def events(request: Request, compact: bool = False) -> StreamingResponse:
+    async def events(
+        request: Request, compact: bool = False, compact_offers: bool = False
+    ) -> StreamingResponse:
         async def stream():
             # Omit repeated JSON whitespace without building a new encoder on every tick.
             encode = json.JSONEncoder(separators=(",", ":")).encode
             # Each connection starts with a self-contained snapshot, including reconnects.
             previous = {} if compact else None
+            offered = None
+
+            def frame() -> str:
+                # A desktop folder drop can carry hundreds of paths. Remember
+                # only its sequence number while the stream waits for more work.
+                nonlocal offered
+                state = snapshot(previous)
+                if compact_offers:
+                    seq = state["opened"]["seq"]
+                    if seq == offered:
+                        state["opened"] = seq
+                    offered = seq
+                return f"data: {encode(state)}\n\n"
+
             seen = (-1, -1)
             while not await request.is_disconnected():
                 latest = await asyncio.to_thread(store().wait, seen, 15.0)
@@ -282,7 +298,7 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
                     continue
                 # a full snapshot only when the list itself changed; ticks carry the running numbers
                 if latest[0] != seen[0]:
-                    yield f"data: {encode(snapshot(previous))}\n\n"
+                    yield frame()
                 else:
                     yield f"event: progress\ndata: {encode(store().progress())}\n\n"
                 seen = latest

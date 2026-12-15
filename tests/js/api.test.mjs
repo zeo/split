@@ -9,12 +9,14 @@ test("stream references follow the previous order and never cross reconnects", (
   const sources = [], snapshots = [], progress = [];
   globalThis.EventSource = class {
     constructor(url) {
-      assert.equal(url, "/api/events?compact=true");
+      assert.equal(url, "/api/events?compact=true&compact_offers=true");
       sources.push(this);
     }
     close() { this.closed = true; }
     addEventListener(name, callback) { this[name] = callback; }
-    snapshot(jobs) { this.onmessage({ data: JSON.stringify({ jobs, device: "cpu" }) }); }
+    snapshot(jobs, opened = { seq: 0, paths: [], error: null }) {
+      this.onmessage({ data: JSON.stringify({ jobs, opened, device: "cpu" }) });
+    }
   };
   t.after(() => { delete globalThis.EventSource; });
   const timer = t.mock.method(globalThis, "setTimeout", () => {});
@@ -45,6 +47,53 @@ test("stream references follow the previous order and never cross reconnects", (
   sources[2].onmessage({ data: "{" });
   assert.ok(sources[2].closed);
   assert.equal(snapshots.length, 4);
+});
+
+test("offer references never replay a stale drop or cross a reconnect", (t) => {
+  const sources = [], rendered = [], staged = [];
+  const state = { openedSeq: null };
+  globalThis.window = { location: { hash: "" } };
+  globalThis.EventSource = class {
+    constructor() { sources.push(this); }
+    close() { this.closed = true; }
+    addEventListener() {}
+    send(opened) { this.onmessage({ data: JSON.stringify({ jobs: [], opened }) }); }
+  };
+  t.after(() => { delete globalThis.EventSource; delete globalThis.window; });
+  const timer = t.mock.method(globalThis, "setTimeout", () => {});
+  subscribe(({ opened }) => {
+    rendered.push(opened);
+    if (takeOffer(state, opened.seq)) staged.push(opened);
+  });
+  const empty = { seq: 0, paths: [], error: null };
+  const batch = { seq: 1, paths: ["demo.wav", "track.flac"], error: null };
+  const failed = { seq: 2, paths: [], error: "Could not read" };
+  const first = sources[0];
+  first.send(empty);
+  first.send(0);
+  first.send(batch);
+  first.send(1);
+  first.send(0); // stale sequence: close before rendering
+  assert.ok(first.closed);
+  timer.mock.calls.at(-1).arguments[0]();
+  sources[1].send(1); // no baseline on this connection
+  assert.ok(sources[1].closed);
+  timer.mock.calls.at(-1).arguments[0]();
+  sources[2].send(batch);
+  sources[2].send(1);
+  sources[2].send(failed);
+  sources[2].send(2);
+  first.send(empty);
+  sources[2].send(batch); // old full offer on a newer stream
+  assert.ok(sources[2].closed);
+  timer.mock.calls.at(-1).arguments[0]();
+  for (const bad of [null, { ...batch, seq: -1 }, { ...batch, paths: [42] }, { ...batch, error: {} }]) {
+    sources.at(-1).send(bad);
+    assert.ok(sources.at(-1).closed);
+    timer.mock.calls.at(-1).arguments[0]();
+  }
+  assert.deepEqual(rendered, [empty, empty, batch, batch, batch, batch, failed, failed]);
+  assert.deepEqual(staged, [batch, failed]);
 });
 
 test("closing a preview drops pending peaks, including late headers and already reading bodies", async (t) => {

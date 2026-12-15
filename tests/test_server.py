@@ -60,16 +60,33 @@ def test_only_opted_in_streams_reuse_unchanged_rows(client, tmp_path):
     async def exercise():
         plain = (await events(request)).body_iterator
         compact = (await events(request, compact=True)).body_iterator
-        async with aclosing(plain), aclosing(compact):
-            assert await read(compact) == await read(plain) == initial
+        both = (await events(request, compact=True, compact_offers=True)).body_iterator
+        async with aclosing(plain), aclosing(compact), aclosing(both):
+            assert await read(both) == await read(compact) == await read(plain) == initial
             client.jobs.offer(["next.wav"])
             full = await read(plain)
             reduced = await read(compact)
-            assert reduced == full | {"jobs": [0]}
+            assert await read(both) == reduced == full | {"jobs": [0]}
             assert full["jobs"][0]["id"] == job["id"]
             assert full["opened"]["paths"] == ["next.wav"]
             async with aclosing((await events(request, compact=True)).body_iterator) as again:
                 assert await read(again) == full
+
+            client.jobs.touch()
+            current = await read(plain)
+            assert await read(compact) == current | {"jobs": [0]}
+            assert await read(both) == current | {"jobs": [0], "opened": full["opened"]["seq"]}
+
+            client.jobs.offer([], error="Could not read the folder")
+            failed = await read(plain)
+            assert failed["opened"]["error"] == "Could not read the folder"
+            assert await read(both) == failed | {"jobs": [0]}
+            client.jobs.touch()
+            current = await read(plain)
+            assert await read(both) == current | {"jobs": [0], "opened": failed["opened"]["seq"]}
+            fresh = (await events(request, compact=True, compact_offers=True)).body_iterator
+            async with aclosing(fresh):
+                assert await read(fresh) == current
 
     asyncio.run(exercise())
 

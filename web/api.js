@@ -73,13 +73,15 @@ export function takeOffer(state, seq) {
 // and lighter progress events with the running numbers in between
 export function subscribe(onSnapshot, onProgress) {
   const open = () => {
-    const source = new EventSource("/api/events?compact=true");
+    const source = new EventSource("/api/events?compact=true&compact_offers=true");
     // Each stream starts fresh. Integers refer to unchanged rows in the
     // preceding snapshot, even after additions, removals or reordering.
     let previous = [];
+    let offer = null;
     const reconnect = () => {
       if (!previous) return;
       previous = null;
+      offer = null;
       source.close();
       setTimeout(open, 1500);
     };
@@ -96,6 +98,18 @@ export function subscribe(onSnapshot, onProgress) {
       for (let i = 0; i < jobs.length; i++) {
         if (typeof jobs[i] === "number") jobs[i] = previous[jobs[i]];
         if (!jobs[i]?.id) return reconnect();
+      }
+      // A sequence number refers to the last complete desktop offer on
+      // this connection. Never reuse paths from a different launch or stream.
+      const opened = snapshot.opened;
+      if (typeof opened === "number") {
+        if (opened !== offer?.seq) return reconnect();
+        snapshot.opened = offer;
+      } else {
+        if (!Number.isSafeInteger(opened?.seq) || opened.seq < (offer?.seq ?? 0)) return reconnect();
+        if (!Array.isArray(opened.paths) || !opened.paths.every((path) => typeof path === "string")) return reconnect();
+        if (opened.error !== null && typeof opened.error !== "string") return reconnect();
+        offer = opened;
       }
       previous = jobs;
       onSnapshot(snapshot);
