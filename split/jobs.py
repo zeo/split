@@ -314,6 +314,23 @@ class Jobs:
         with self.lock:
             return [r.copy() for r in self._ordered()]
 
+    def export_jobs(self) -> list[dict]:
+        """Oldest first so later exports of the same name get the suffix."""
+        with self.lock:
+            # Keep only the fields needed during a potentially long copy.
+            # Reverse the existing order to preserve ties in creation time.
+            return [
+                {
+                    "id": r["id"],
+                    "name": r["name"],
+                    "format": r["format"],
+                    "outputs": r["outputs"],
+                    "status": "done",
+                }
+                for r in reversed(self._ordered())
+                if r["status"] == "done"
+            ]
+
     def job_dir(self, job_id: str) -> Path:
         return self.root / job_id
 

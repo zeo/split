@@ -342,6 +342,18 @@ def test_startup_trims_earlier_sessions_to_the_newest(make_jobs, tmp_path):
     assert {r["id"] for r in later.list()} == set(ids[3:])
 
 
+def test_export_jobs_selects_finished_stems_including_creation_time_ties(make_jobs, tmp_path):
+    jobs = make_jobs()
+    for created, status in [(2, "done"), (1, "queued"), (1, "done"), (1, "error"), (2, "done")]:
+        key = jobs.submit(spec(tmp_path / "song.wav"))["id"]
+        jobs.records[key].update(created=created, status=status, outputs={"vocals": "vocals.wav"})
+    rows = jobs.export_jobs()
+    assert [r["id"] for r in rows] == [r["id"] for r in reversed(jobs.list()) if r["status"] == "done"]
+    assert all(set(r) == {"id", "status", "name", "format", "outputs"} for r in rows)
+    jobs.records[rows[0]["id"]]["name"] = "changed"
+    assert rows[0]["name"] == "song"
+
+
 def test_progress_moves_the_tick_and_leaves_the_list_alone(make_jobs, tmp_path):
     jobs = make_jobs("hang")
     jobs.start()

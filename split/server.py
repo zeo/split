@@ -669,8 +669,7 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
     @app.post("/api/export", dependencies=[Depends(guard)])
     async def export_finished(request: Request, receipt: bool = False) -> dict:
         folder = Path((await _body(request)).get("folder") or "")
-        # oldest first, so of two songs with one name the first keeps it and the later gets (2)
-        finished = [job for job in reversed(store().list()) if job["status"] == "done"]
+        finished = store().export_jobs()
         if not finished:
             raise HTTPException(409, "No finished jobs to export")
 
