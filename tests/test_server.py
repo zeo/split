@@ -589,6 +589,53 @@ def test_failed_copy_keeps_the_current_spool_and_close_errors_do_not_block_the_n
     assert not unrelated.closed and dest.read_bytes() == b"more"
 
 
+@pytest.mark.parametrize("existing", [False, True])
+def test_interrupted_upload_does_not_leave_partial_audio(tmp_path, existing):
+    dest = tmp_path / "upload.wav"
+    if existing:
+        dest.write_bytes(b"earlier take")
+
+    class Interrupted:
+        reads = 0
+
+        def read(self, size):
+            if self.reads:
+                raise OSError("interrupted")
+            self.reads += 1
+            return b"x" * size
+
+    with pytest.raises(OSError, match="interrupted"):
+        server._save_upload(Interrupted(), dest)
+    if existing:
+        assert dest.read_bytes() == b"earlier take"
+    assert list(tmp_path.iterdir()) == ([dest] if existing else [])
+
+
+def test_failed_second_upload_leaves_no_unowned_file(client, monkeypatch):
+    folder = client.jobs.root / "uploads"
+    original = Path.open
+
+    def fill_disk(path, mode="r", *args, **kwargs):
+        output = original(path, mode, *args, **kwargs)
+        if path.parent == folder and path.suffix == ".flac" and mode == "xb":
+            write = output.write
+
+            def fail(data):
+                write(data[:7])
+                raise OSError("disk full")
+
+            output.write = fail
+        return output
+
+    monkeypatch.setattr(Path, "open", fill_disk)
+    files = [("files", ("first.wav", b"first")), ("files", ("second.flac", b"x" * (1 << 21)))]
+    with pytest.raises(OSError, match="disk full"):
+        authed(client, "POST", "/api/jobs?receipt=true", data={"task": "vocals"}, files=files)
+    [first] = client.jobs.list()
+    assert wait_for(client.jobs, first["id"])["name"] == "first"
+    assert not list(folder.iterdir())
+
+
 def test_upload_job(client):
     response = authed(
         client,

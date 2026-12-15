@@ -8,7 +8,6 @@ import json
 import os
 import re
 import secrets
-import shutil
 import subprocess
 import sys
 import threading
@@ -17,7 +16,7 @@ import zipfile
 from contextlib import asynccontextmanager, closing, suppress
 from functools import lru_cache
 from pathlib import Path
-from tempfile import SpooledTemporaryFile
+from tempfile import SpooledTemporaryFile, TemporaryDirectory
 from weakref import WeakValueDictionary
 from zlib import crc32
 
@@ -107,8 +106,30 @@ def _save_upload(upload, dest: Path, previous=None) -> None:
     if previous is not upload and isinstance(previous, SpooledTemporaryFile):
         with suppress(OSError):
             previous.close()
-    with dest.open("wb") as fh:
-        shutil.copyfileobj(upload, fh, 1 << 20)
+
+    def copy(output):
+        while block := upload.read(1 << 20):
+            output.write(block)
+            del block  # don't hold the previous MiB across the next read
+
+    # A failed copy has no job to clean it up. Claim a fresh inbox file
+    # directly; only replacements need staging to protect the old contents.
+    try:
+        output = dest.open("xb")
+    except FileExistsError:
+        with TemporaryDirectory(dir=dest.parent) as folder:
+            partial = Path(folder) / "upload"
+            with partial.open("xb") as staged:
+                copy(staged)
+            partial.replace(dest)
+        return
+    try:
+        with output:
+            copy(output)
+    except BaseException:
+        with suppress(OSError):
+            dest.unlink(missing_ok=True)
+        raise
 
 
 _ZIP_BLOCK = 256 * 1024
