@@ -1,5 +1,5 @@
 import { api, catalogUpdates, exportSession, native, subscribe, takeOffer, waveform, whenNative } from "./api.js";
-import { drawWave, formatTime, observeLanes, playbackFrames, removeLanes, rulerRenderer, TimelineDrag } from "./lanes.js";
+import { drawWave, formatTime, observeLanes, playbackFrames, removeLanes, revealPlayed, rulerRenderer, TimelineDrag } from "./lanes.js";
 import { Mixer } from "./mixer.js";
 import { StagedList, bindJobRows, downloading, queueProgress, queueRetries, stepsForStems, syncJobRows, syncModelRows, updateJobBar, updateTaskLabel } from "./staging.js";
 
@@ -732,7 +732,7 @@ async function openSession(job, freshPreview) {
       level: node.querySelector(".ladder span"),
     };
     lane.draw = () => {
-      drawWave(lane.dim, lane.peaks, colorOf(stem), 0.32, lane.lit);
+      drawWave(lane.dim, lane.peaks, colorOf(stem), 0.32, session.playedLayer ? lane.lit : null);
       lane.level.style.setProperty("--ladder-h", `${lane.ladder.clientHeight}px`);
     };
     wireLane(lane);
@@ -949,6 +949,7 @@ function drawFrame() {
     }
     if (clock.textContent !== time) clock.textContent = time;
     const played = mixer.duration ? Math.min(100, (position / mixer.duration) * 100) : 0;
+    revealPlayed(session, played, colorOf);
     for (const lane of session.lanes) {
       lane.level.style.height = `${Math.round(mixer.level(lane.stem) * 100)}%`;
       lane.lit.style.clipPath = `inset(0 ${100 - played}% 0 0)`;

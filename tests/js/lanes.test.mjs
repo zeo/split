@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { drawWave, formatTime, observeLanes, removeLanes, rulerRenderer, rulerTicks, TimelineDrag } from "../../web/lanes.js";
+import { drawWave, formatTime, observeLanes, removeLanes, revealPlayed, rulerRenderer, rulerTicks, TimelineDrag } from "../../web/lanes.js";
 
 test("times read as minutes and seconds", () => {
   assert.equal(formatTime(0), "0:00");
@@ -168,6 +168,29 @@ test("closing a session releases both waveform bitmaps before detaching each lan
   });
   removeLanes(lanes);
   assert.deepEqual(removed, [["vocals", 0, 0], ["bass", 0, 0]]);
+});
+
+test("the first seek or play reveals ready waveforms once, even when some arrive late", () => {
+  const peaks = { peak: [1, 0.1], rms: [0.2, 0.05] };
+  const makeLane = (stem, peaks) => ({ stem, peaks, dim: waveCanvas(), lit: waveCanvas() });
+  const first = makeLane("bass", peaks);
+  const late = makeLane("vocals", null);
+  const session = { lanes: [first, late] };
+  const colorOf = (stem) => stem === "bass" ? "#abc" : "#eef";
+  revealPlayed(session, 0, colorOf);
+  assert.equal(first.lit.width, undefined);
+  assert.ok(!session.playedLayer);
+  revealPlayed(session, 0.001, colorOf);
+  assert.equal(session.playedLayer, true);
+  assert.equal(first.lit.pen.fillStyle, "#abc");
+  assert.equal(first.dim.width, undefined);
+  assert.equal(late.lit.width, undefined);
+  late.peaks = peaks;
+  drawWave(late.dim, late.peaks, colorOf(late.stem), 0.32, session.playedLayer ? late.lit : null);
+  assert.deepEqual(late.lit.pen.paths, first.lit.pen.paths);
+  assert.equal(late.lit.pen.fillStyle, "#eef");
+  for (const progress of [90, 0, 1]) revealPlayed(session, progress, colorOf);
+  for (const lane of session.lanes) assert.equal(lane.lit.pen.paths.length, 2);
 });
 
 test("played and dim waveforms share geometry, not contrast or canvas state", () => {

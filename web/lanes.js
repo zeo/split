@@ -75,6 +75,23 @@ export function drawWave(canvas, peaks, color, strength = 1, playedCanvas = null
   }
 }
 
+// The played canvases are fully clipped at the start. Give them backing
+// stores only at the first positive position (including a paused seek).
+// Later waveform arrivals, theme changes and resizes repaint both layers.
+export function revealPlayed(session, played, colorOf) {
+  if (session.playedLayer || !(played > 0)) return;
+  session.playedLayer = true;
+  for (const lane of session.lanes) {
+    if (!lane.peaks) continue;
+    try {
+      drawWave(lane.lit, lane.peaks, colorOf(lane.stem));
+    } catch (error) {
+      // A broken canvas must not stop transport frames for the other lanes.
+      queueMicrotask(() => { throw error; });
+    }
+  }
+}
+
 // Only the pointer that started a timeline gesture can move or finish it.
 // A lost capture, cancellation or session switch must not commit a draft loop.
 const DRAG_END = ["pointerup", "pointercancel", "lostpointercapture"];
