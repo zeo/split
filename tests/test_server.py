@@ -908,6 +908,55 @@ def test_a_mixdown_sums_the_lanes_at_their_gains(client, tmp_path):
         assert client.get(url, params={"gains": gains}).status_code == 400, gains
 
 
+@pytest.mark.parametrize("failure", [OSError, asyncio.CancelledError, server.media.MediaError])
+def test_failed_mixdowns_remove_only_their_own_temporary_audio(client, tmp_path, monkeypatch, failure):
+    spec = {"paths": [str(song_in(tmp_path, "Song.wav"))], "task": "vocals"}
+    job = wait_for(client.jobs, authed(client, "POST", "/api/jobs", json=spec).json()["jobs"][0]["id"])
+    folder = client.jobs.job_dir(job["id"])
+    before = set(folder.iterdir())
+    endpoint = next(route.endpoint for route in client.app.routes if route.path.endswith("/mixdown"))
+
+    def mix(sources, work, gains):
+        work.write_bytes(b"work")
+        return None, 1
+
+    def encode(work, dest, *args):
+        dest.write_bytes(b"mix" * 32768)
+
+    monkeypatch.setattr(server.media, "mixdown", mix)
+    monkeypatch.setattr(server.media, "encode", encode)
+    other = endpoint(job["id"], "vocals:1")
+    expected = other.path.read_bytes()
+    assert not list(other.path.parent.glob("work.wav"))
+
+    async def interrupt(message):
+        if message["type"] == "http.response.body":
+            raise failure("interrupted")
+
+    scope = {"type": "http", "method": "GET", "headers": [], "asgi": {"spec_version": "2.4"}}
+    receive = AsyncMock(side_effect=AssertionError("unexpected receive"))
+    if failure is not server.media.MediaError:
+        response = endpoint(job["id"], "vocals:1")
+        with pytest.raises(failure, match="interrupted"):
+            asyncio.run(response(scope, receive, interrupt))
+        assert not response.path.exists()
+
+    def failed_encode(work, dest, *args):
+        dest.write_bytes(b"incomplete")
+        raise failure("encoder stopped")
+
+    monkeypatch.setattr(server.media, "encode", failed_encode)
+    if failure is server.media.MediaError:
+        error = client.get(f"/api/jobs/{job['id']}/mixdown", params={"gains": "vocals:1"})
+        assert error.status_code == 500 and error.json()["detail"] == "encoder stopped"
+    else:
+        with pytest.raises(failure, match="encoder stopped"):
+            endpoint(job["id"], "vocals:1")
+    assert other.path.read_bytes() == expected
+    asyncio.run(other(scope, receive, AsyncMock()))
+    assert set(folder.iterdir()) == before
+
+
 def test_catalog_refresh_checks_disk_and_invalidates_across_restarts(client, make_jobs):
     from split import paths
 

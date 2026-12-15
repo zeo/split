@@ -23,7 +23,6 @@ from zlib import crc32
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from starlette.background import BackgroundTask
 from starlette.datastructures import MutableHeaders
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -37,6 +36,19 @@ _UNSAFE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 _SUFFIX = re.compile(r"\.[a-z0-9]{1,8}")
 # the mixer's faders top out at +6 dB
 MAX_MIX_GAIN = 2.0
+
+
+class _MixdownResponse(FileResponse):
+    def __init__(self, path: Path, *, workspace: TemporaryDirectory, **kwargs):
+        super().__init__(path, **kwargs)
+        self.workspace = workspace
+
+    async def __call__(self, scope, receive, send):
+        # A normal background task never runs when sending the file raises.
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await asyncio.to_thread(self.workspace.cleanup)
 
 
 # A live events connection leaves only five HTTP/1.1 connections in Chromium.
@@ -549,24 +561,25 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
             raise HTTPException(400, "Every lane is silent")
         sources = [lossless_stem(job_id, stem)[1] for stem in heard]
         fmt = job["format"]
-        job_dir = store().job_dir(job_id)
-        token = uuid.uuid4().hex
-        work, dest = job_dir / f"mix.{token}.wav", job_dir / f"mixdown.{token}.{fmt}"
+        workspace = TemporaryDirectory(prefix="mix.", dir=store().job_dir(job_id))
         try:
+            folder = Path(workspace.name)
+            work, dest = folder / "work.wav", folder / f"mixdown.{fmt}"
             source, gain = media.mixdown(sources, work, list(heard.values()))
             media.encode(work, dest, fmt, source, gain)
-        except media.MediaError as exc:
-            dest.unlink(missing_ok=True)
-            raise HTTPException(500, str(exc)) from None
-        finally:
             work.unlink(missing_ok=True)
-        return FileResponse(
-            dest,
-            media_type=media.MEDIA_TYPES[fmt],
-            filename=f"{job['name']} - mix.{fmt}",
-            content_disposition_type="attachment",
-            background=BackgroundTask(dest.unlink, missing_ok=True),
-        )
+            return _MixdownResponse(
+                dest,
+                workspace=workspace,
+                media_type=media.MEDIA_TYPES[fmt],
+                filename=f"{job['name']} - mix.{fmt}",
+                content_disposition_type="attachment",
+            )
+        except BaseException as exc:
+            workspace.cleanup()
+            if isinstance(exc, media.MediaError):
+                raise HTTPException(500, str(exc)) from None
+            raise
 
     def original(job_id: str) -> Path:
         job = record(job_id)

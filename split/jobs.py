@@ -15,6 +15,7 @@ import uuid
 from collections import deque
 from collections.abc import Callable
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from . import catalog, paths, weights
 
@@ -230,7 +231,12 @@ class Jobs:
         inbox = self.root / "uploads"
         inbox.mkdir(exist_ok=True)
         dest = inbox / f"{uuid.uuid4().hex}{source.suffix}"
-        shutil.copyfile(source, dest)
+        # No job owns the file yet. Don't leave a partial upload on disk
+        # when copying a stem or retry input fails midway.
+        with TemporaryDirectory(dir=inbox) as folder:
+            partial = Path(folder) / "input"
+            shutil.copyfile(source, partial)
+            partial.replace(dest)
         return dest
 
     def get(self, job_id: str) -> dict | None:

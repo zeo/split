@@ -216,6 +216,27 @@ def test_a_retried_upload_keeps_its_input_when_the_old_job_goes(make_jobs, tmp_p
     assert Path(second["source"]).read_bytes() == b"x"
 
 
+def test_interrupted_retry_copy_preserves_only_the_original_input(make_jobs, tmp_path, monkeypatch):
+    jobs = make_jobs("fail")
+    jobs.start()
+    original = tmp_path / "input.wav"
+    original.write_bytes(b"the entire original take")
+    failed = wait_for(jobs, jobs.submit(spec(original, owns_source=True))["id"])
+
+    def interrupted(source, dest):
+        dest.write_bytes(source.read_bytes()[:3])
+        raise OSError("interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("split.jobs.shutil.copyfile", interrupted)
+        with pytest.raises(OSError, match="interrupted"):
+            jobs.retry(failed["id"])
+    assert not list((jobs.root / "uploads").iterdir())
+    assert original.read_bytes() == b"the entire original take"
+    retried = jobs.retry(failed["id"])
+    assert Path(retried["source"]).read_bytes() == original.read_bytes()
+
+
 def test_a_queued_job_cannot_be_retried(make_jobs, tmp_path):
     jobs = make_jobs()
     record = jobs.submit(spec(tmp_path / "a.wav"))
