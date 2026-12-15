@@ -12,9 +12,11 @@ import secrets
 import subprocess
 import sys
 import threading
+import time
 import uuid
 import zipfile
 from contextlib import asynccontextmanager, closing, suppress
+from email.utils import formatdate
 from functools import lru_cache, partial
 from pathlib import Path
 from tempfile import SpooledTemporaryFile, TemporaryDirectory
@@ -830,8 +832,68 @@ class FreshStaticFiles(StaticFiles):
         return response
 
 
-def serve(host: str = "127.0.0.1", port: int = 8000, token: str | None = None) -> None:
-    import uvicorn
+def http_server(app, host: str = "127.0.0.1", port: int = 0):
+    """A uvicorn server that sleeps until a request or a shutdown arrives.
 
+    Stock uvicorn wakes ten times a second for as long as it runs, only to refresh its
+    Date header and look for a shutdown. Here the header is built when a response asks
+    for it, and setting should_exit wakes the loop directly, from any thread.
+    """
+    import uvicorn
+    from uvicorn.server import ServerState
+
+    config = uvicorn.Config(app, host=host, port=port, log_level="warning")
+
+    class State(ServerState):
+        def __init__(self) -> None:
+            self._second = None
+            self._headers: list[tuple[bytes, bytes]] = []
+            super().__init__()
+
+        @property
+        def default_headers(self) -> list[tuple[bytes, bytes]]:
+            second = int(time.time())
+            if second != self._second:
+                date = [(b"date", formatdate(second, usegmt=True).encode())] if config.date_header else []
+                self._headers, self._second = date + config.encoded_headers, second
+            return self._headers
+
+        @default_headers.setter
+        def default_headers(self, value) -> None:
+            pass
+
+    class Server(uvicorn.Server):
+        def __init__(self) -> None:
+            self._exit = False
+            self._wake = None
+            super().__init__(config)
+            self.server_state = State()
+
+        @property
+        def should_exit(self) -> bool:
+            return self._exit
+
+        @should_exit.setter
+        def should_exit(self, value: bool) -> None:
+            self._exit = value
+            if value and self._wake is not None:
+                # the loop may already be gone after a failed startup
+                with suppress(RuntimeError):
+                    self._wake()
+
+        async def main_loop(self) -> None:
+            loop, stop = asyncio.get_running_loop(), asyncio.Event()
+            self._wake = partial(loop.call_soon_threadsafe, stop.set)
+            if not self.should_exit:
+                await stop.wait()
+
+    return Server()
+
+
+def serve(host: str = "127.0.0.1", port: int = 8000, token: str | None = None) -> None:
     paths.expose_ffmpeg()
-    uvicorn.run(create_app(token=token), host=host, port=port, log_level="warning")
+    server = http_server(create_app(token=token), host, port)
+    with suppress(KeyboardInterrupt):
+        server.run()
+    if not server.started:
+        raise SystemExit(3)

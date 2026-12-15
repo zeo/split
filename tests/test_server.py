@@ -1218,3 +1218,50 @@ def test_disconnected_idle_stream_releases_its_waiter(client, monkeypatch):
             assert data["opened"]["paths"] == ["another.wav"]
 
     asyncio.run(exercise())
+
+
+def test_http_server_sleeps_until_asked_to_stop(make_jobs, monkeypatch):
+    import http.client
+    import time
+    import types
+    from email.utils import parsedate_to_datetime
+
+    quiet = server.http_server(create_app(jobs=make_jobs(), token=TOKEN))
+    ticks = []
+
+    async def tick(counter):
+        ticks.append(counter)
+        return False
+
+    monkeypatch.setattr(quiet, "on_tick", tick)
+    runner = threading.Thread(target=quiet.run, daemon=True)
+    runner.start()
+    deadline = time.monotonic() + 10
+    while not quiet.started and time.monotonic() < deadline:
+        time.sleep(0.01)
+    port = quiet.servers[0].sockets[0].getsockname()[1]
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    connection.request("GET", "/api/system")
+    response = connection.getresponse()
+    assert response.status == 200 and json.loads(response.read())["version"]
+    assert response.getheader("server") == "uvicorn"
+    sent = parsedate_to_datetime(response.getheader("date")).timestamp()
+    assert abs(sent - time.time()) < 5
+    connection.close()
+    time.sleep(0.3)
+    assert not ticks
+    # a shutdown from another thread wakes the loop at once, not on a timer
+    quiet.should_exit = True
+    runner.join(5)
+    assert not runner.is_alive()
+
+    # the Date header follows the clock without a timer refreshing it
+    clock = [1_800_000_000.2]
+    monkeypatch.setattr(server, "time", types.SimpleNamespace(time=lambda: clock[0]))
+    first = quiet.server_state.default_headers
+    clock[0] += 0.5
+    assert quiet.server_state.default_headers is first
+    clock[0] += 1
+    later = quiet.server_state.default_headers
+    assert later is not first and dict(later)[b"date"] == b"Fri, 15 Jan 2027 08:00:01 GMT"
+    assert dict(later)[b"server"] == b"uvicorn"

@@ -2,7 +2,8 @@
 
 Each trial is a fresh interpreter that imports the server, starts it on a loopback port,
 loads the page and the requests the UI makes on launch, holds one event stream open,
-then idles. It prints the median of the trials as JSON.
+then idles. The worker never starts, as after it retires in the app. It prints the
+median of the trials as JSON, including how often the process woke up while idle.
 
     python tests/idle/server_idle.py [--trials 5]
 
@@ -21,10 +22,19 @@ TRIAL = r"""
 import gc, json, os, sys, threading, time, urllib.request
 started = time.perf_counter()
 import uvicorn
-from split.server import create_app
+from split import server as api
+from split.jobs import Jobs, Supervisor
 imported = time.perf_counter()
-app = create_app(token="t")
-server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning"))
+
+class Retired(Supervisor):
+    def ensure(self):
+        pass
+
+app = api.create_app(jobs=Jobs(supervisor=Retired()), token="t")
+if hasattr(api, "http_server"):
+    server = api.http_server(app)
+else:
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning"))
 thread = threading.Thread(target=server.run, daemon=True)
 thread.start()
 while not server.started:
@@ -41,13 +51,29 @@ served = time.perf_counter()
 time.sleep(2)
 gc.collect()
 time.sleep(1)
+times = os.times()
+
+def switches():
+    total = 0
+    for task in os.listdir("/proc/self/task"):
+        for line in open(f"/proc/self/task/{task}/status"):
+            if line.startswith("voluntary_ctxt_switches"):
+                total += int(line.split()[1])
+    return total
+
+wakeups = None
+if os.path.exists("/proc/self/task"):
+    before, cpu = switches(), sum(os.times()[:2])
+    time.sleep(10)
+    # this thread's own sleep accounts for one switch
+    wakeups = (switches() - before - 1) / 10
+    idle_cpu = (sum(os.times()[:2]) - cpu) * 1000
 status = {}
 if os.path.exists("/proc/self/status"):
     for line in open("/proc/self/status"):
         key, _, value = line.partition(":")
         if key in ("VmRSS", "RssAnon", "VmHWM"):
             status[key] = int(value.split()[0])
-times = os.times()
 print(json.dumps({
     "import_ms": (imported - started) * 1000,
     "ready_ms": (ready - started) * 1000,
@@ -57,6 +83,8 @@ print(json.dumps({
     "rss_kib": status.get("VmRSS"),
     "anon_kib": status.get("RssAnon"),
     "peak_kib": status.get("VmHWM"),
+    "idle_wakeups_per_s": wakeups,
+    "idle_cpu_ms_per_10s": idle_cpu if wakeups is not None else None,
 }))
 stream.close()
 server.should_exit = True

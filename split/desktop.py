@@ -258,16 +258,15 @@ def main(argv: list[str] | None = None) -> int:
     if _hand_off(files):
         return 0
 
-    import uvicorn
     import webview
     from webview.dom import DOMEventHandler
 
-    from .server import create_app
+    from .server import create_app, http_server
 
     paths.expose_ffmpeg()
     port = _free_port()
     app = create_app()
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    server = http_server(app, port=port)
     thread = threading.Thread(target=server.run, name="split-http", daemon=True)
     thread.start()
     deadline = time.monotonic() + 30

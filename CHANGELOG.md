@@ -11,6 +11,7 @@ dates are release-tag dates.
 - Export all finished, beside Clear finished in the queue, saves every finished job's stems to one folder; a name that is already taken gets a number, such as `Song (2) - vocals.wav`
 
 ### fixes
+- an idle window no longer wakes the local server ten times a second; it now sleeps until the page asks for something
 - after two minutes with an empty queue, split releases the separation worker and its model memory. Playback stays available; the next job starts the worker again, so it may take a few extra seconds
 - overlapping exports no longer overwrite each other, and a failed export cleans up that song's partial stems instead of stopping a command-line batch
 - MP3 and FLAC jobs finish sooner: stems are now encoded side by side, which takes about 8 seconds off a three-minute six-stem MP3 job
