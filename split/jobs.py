@@ -661,10 +661,11 @@ class Jobs:
                 if checked == self.version:
                     return
                 checked = self.version
-                # Only scan other consumers after the original request is
-                # cancelled or removed, and only on queue changes, not each chunk.
+                # Only scan other consumers after the original request
+                # ends or is removed, and only on queue changes, not each chunk.
+                # A decode error can arrive before the first model is needed.
                 record = self.records.get(owner) if owner is not None else None
-                if owner is None or (record is not None and record["status"] != "cancelled"):
+                if owner is None or (record is not None and record["status"] in ACTIVE):
                     return
                 if self.downloads.get(model.id, {}).get("status") in ACTIVE:
                     return

@@ -382,10 +382,12 @@ def test_snapshot_copies_mutable_rows_and_never_alters_queue(make_jobs):
 
 
 @pytest.mark.prefetch
-def test_cancelled_prefetch_keeps_a_resumable_untrusted_partial(make_jobs, tmp_path, monkeypatch):
-    jobs = make_jobs()
+@pytest.mark.parametrize("outcome", ["cancelled", "error"])
+def test_unused_prefetch_keeps_a_resumable_untrusted_partial(make_jobs, tmp_path, monkeypatch, outcome):
+    jobs = make_jobs("fail")
     owner = jobs.submit(spec(tmp_path / "song.wav", task="karaoke", stems=["lead"]))
-    jobs.submit(spec(tmp_path / "other.wav"))  # unrelated work must not keep this transfer alive
+    if outcome == "cancelled":
+        jobs.submit(spec(tmp_path / "other.wav"))  # unrelated work must not keep this transfer alive
     data = bytes(range(256)) * 4
     file = catalog.WeightFile(
         "test.bin", "https://fixture.invalid/test.bin", len(data), hashlib.sha256(data).hexdigest()
@@ -401,7 +403,12 @@ def test_cancelled_prefetch_keeps_a_resumable_untrusted_partial(make_jobs, tmp_p
         def readinto(self, block):
             count = super().readinto(block)
             if self.tell() == 256 and len(requests) == 1:
-                jobs.cancel(owner["id"])
+                if outcome == "cancelled":
+                    jobs.cancel(owner["id"])
+                else:
+                    # The next job can fail before asking the worker for these weights.
+                    jobs.start()
+                    wait_for(jobs, owner["id"])
             return count
 
     def serve(request, **_kwargs):
@@ -426,6 +433,7 @@ def test_cancelled_prefetch_keeps_a_resumable_untrusted_partial(make_jobs, tmp_p
     monkeypatch.setattr(jobs, "_prefetch", tracked)
     jobs.prefetch(owner)
     assert finished.wait(5)
+    assert jobs.get(owner["id"])["status"] == outcome
     assert not jobs.prefetching
     assert requests == [None]
     target = weights.file_path(file)
@@ -441,7 +449,8 @@ def test_cancelled_prefetch_keeps_a_resumable_untrusted_partial(make_jobs, tmp_p
 
 
 @pytest.mark.parametrize("consumer", ["job", "download", "none", "shutdown"])
-def test_prefetch_stops_only_when_no_longer_needed(make_jobs, tmp_path, monkeypatch, consumer):
+@pytest.mark.parametrize("outcome", ["deleted", "error"])
+def test_prefetch_stops_only_when_no_longer_needed(make_jobs, tmp_path, monkeypatch, consumer, outcome):
     jobs = make_jobs()
     request = spec(tmp_path / "song.wav", task="karaoke", stems=["lead"])
     owner = jobs.submit(request)
@@ -456,6 +465,9 @@ def test_prefetch_stops_only_when_no_longer_needed(make_jobs, tmp_path, monkeypa
         checkpoints.append(0)
         if consumer == "shutdown":
             jobs.stop()
+        elif outcome == "error":
+            with jobs.lock:
+                jobs._finish(jobs.records[owner["id"]], "error")
         else:
             jobs.cancel(owner["id"])
             jobs.delete(owner["id"])
