@@ -109,6 +109,98 @@ def test_idle_worker_takes_new_submissions_while_retiring(make_jobs, tmp_path, m
     assert wait_for(jobs, third["id"])["status"] == "done"
 
 
+def test_a_remembered_device_defers_the_worker_until_a_file_is_staged(make_jobs, tmp_path, monkeypatch):
+    jobs = make_jobs()
+    worker = jobs.supervisor
+    known = {"kind": "cuda", "name": "GPU", "memory": 1, "note": ""}
+    monkeypatch.setattr(worker, "probe", lambda: known)
+    jobs.start()
+    # the badge is filled at once, and torch stays unloaded
+    assert jobs.snapshot()["device"] == known
+    time.sleep(0.1)
+    assert not worker.alive()
+    jobs.warm()
+    with jobs.lock:
+        assert jobs.lock.wait_for(lambda: worker.device["kind"] == "cpu", timeout=5)
+    # the worker's own answer replaces the remembered one and is kept for the next launch
+    assert worker.alive()
+    assert worker.remembered["kind"] == "cpu"
+    record = jobs.submit(spec(tmp_path / "a.wav"))
+    assert wait_for(jobs, record["id"])["status"] == "done"
+    assert len(worker.requests) == 1
+
+
+def test_warming_a_running_worker_restarts_its_idle_countdown(make_jobs, monkeypatch):
+    jobs = make_jobs()
+    worker = jobs.supervisor
+    monkeypatch.setattr(worker, "probe", lambda: {"kind": "cpu", "name": "CPU", "memory": 0, "note": ""})
+    timeouts = []
+    wait_for_ = jobs.lock.wait_for
+
+    def track(predicate, timeout=None):
+        if threading.current_thread() is jobs._thread:
+            timeouts.append(timeout)
+        return wait_for_(predicate, timeout)
+
+    monkeypatch.setattr(jobs.lock, "wait_for", track)
+    retired = threading.Event()
+    stop = worker.stop
+
+    def retire():
+        stop()
+        retired.set()
+
+    monkeypatch.setattr(worker, "stop", retire)
+    jobs.start()
+    jobs.warm()
+    deadline = time.monotonic() + 5
+    while len(timeouts) < 1 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    jobs.warm()
+    while len(timeouts) < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert timeouts == [IDLE_WORKER_SECONDS, IDLE_WORKER_SECONDS]
+    assert worker.alive() and not retired.is_set()
+
+
+def test_warming_after_retirement_starts_one_worker(make_jobs, monkeypatch):
+    jobs = make_jobs()
+    worker = jobs.supervisor
+    monkeypatch.setattr("split.jobs.IDLE_WORKER_SECONDS", 0)
+    starts = []
+    ensure = worker.ensure
+
+    def counted():
+        if not worker.alive():
+            starts.append(time.monotonic())
+        ensure()
+
+    monkeypatch.setattr(worker, "ensure", counted)
+    jobs.start()
+    deadline = time.monotonic() + 5
+    while (len(starts) < 1 or worker.alive()) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert len(starts) == 1 and not worker.alive()
+    jobs.warm()
+    while (len(starts) < 2 or worker.alive()) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.2)
+    # a retired worker is not brought back by a stale request
+    assert len(starts) == 2 and not worker.alive()
+
+
+def test_warming_skips_an_engine_that_failed_to_start(make_jobs, monkeypatch):
+    jobs = make_jobs()
+    worker = jobs.supervisor
+    monkeypatch.setattr(worker, "probe", lambda: {"kind": "cpu", "name": "CPU", "memory": 0, "note": ""})
+    jobs.start()
+    jobs._note({"type": "fatal", "kind": "init", "message": "broken"})
+    jobs.warm()
+    time.sleep(0.2)
+    assert not worker.alive()
+    assert jobs.snapshot()["fatal"]["message"] == "broken"
+
+
 def test_idle_shutdown_does_not_interrupt_a_running_job(make_jobs, tmp_path, monkeypatch):
     jobs = make_jobs("hang")
     monkeypatch.setattr("split.jobs.IDLE_WORKER_SECONDS", 0)

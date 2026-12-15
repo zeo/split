@@ -18,7 +18,7 @@ from operator import itemgetter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import catalog, paths, weights
+from . import catalog, hardware, paths, weights
 
 KEEP_DAYS = 7
 KEEP_JOBS = 40
@@ -106,6 +106,13 @@ class Supervisor:
     def alive(self) -> bool:
         return self.process is not None and self.process.is_alive()
 
+    def probe(self) -> dict | None:
+        """The device a new worker would report, if known without starting one."""
+        return hardware.probe()
+
+    def remember(self, device: dict) -> None:
+        hardware.remember(device)
+
     def ensure(self) -> None:
         if not self.alive():
             self._start()
@@ -158,6 +165,10 @@ class Jobs:
         self.opened: dict = {"seq": 0, "paths": [], "error": None}
         self.prefetching: set[str] = set()
         self._stopping = False
+        # a warm-up was asked for; the queue loop starts the worker so only it manages the process
+        self._warm = False
+        # the running worker has sent its ready or fatal message
+        self._greeted = False
         self.session_started = _now()
         self._oldest_created = float("-inf")  # establish a lower bound on the first sweep
         self._load()
@@ -165,9 +176,21 @@ class Jobs:
 
     def start(self) -> None:
         self.sweep(startup=True)
-        # warm the worker so torch is imported and the device known before the first job
-        self.supervisor.ensure()
+        # A device remembered from an earlier launch lets torch wait for the first staged
+        # file; without one, warm the worker so the device is known before the first job.
+        known = self.supervisor.probe()
+        if known is None:
+            self.supervisor.ensure()
+        else:
+            self.supervisor.device = known
         self._thread.start()
+
+    def warm(self) -> None:
+        """Start the worker ahead of a likely job, so torch loads while settings are picked."""
+        with self.lock:
+            self._warm = True
+            # Also restarts an idle worker's retirement countdown.
+            self.lock.notify_all()
 
     def stop(self) -> None:
         with self.lock:
@@ -502,16 +525,27 @@ class Jobs:
                 if self._stopping:
                     return None
                 if self.pending:
+                    # the job's own request starts the worker if it is not running
+                    self._warm = False
                     return self.pending.popleft()
-                # Only the initial ready/fatal handshake arrives without a request.
-                # Afterwards, submit, download and stop wake this same condition.
+                # Only the handshake of a worker started at launch or by warm() arrives
+                # without a request. Submit, download, warm and stop wake this condition.
                 worker = self.supervisor
-                if worker.fatal is not None or not worker.alive():
+                warm, self._warm = self._warm and worker.fatal is None and not worker.alive(), False
+                if warm:
+                    self._greeted = False
+                elif worker.fatal is not None or not worker.alive():
                     self.lock.wait()
                     continue
-                ready = worker.device is not None
-                if ready and self.lock.wait_for(lambda: self.pending or self._stopping, IDLE_WORKER_SECONDS):
-                    continue
+                else:
+                    ready = self._greeted
+                    if ready and self.lock.wait_for(
+                        lambda: self.pending or self._stopping or self._warm, IDLE_WORKER_SECONDS
+                    ):
+                        continue
+            if warm:
+                worker.ensure()
+                continue
             if ready:
                 # A drained queue keeps its warm model briefly, not for the lifetime
                 # of the window. Keep the device label. Joining outside the lock
@@ -524,12 +558,15 @@ class Jobs:
 
     def _note(self, event: dict) -> None:
         with self.lock:
+            self._greeted = True
             if event["type"] == "ready":
                 self.supervisor.device = event["device"]
                 self.supervisor.fatal = None
             else:
                 self.supervisor.fatal = event
             self._changed()
+        if event["type"] == "ready":
+            self.supervisor.remember(event["device"])
 
     def _loop(self) -> None:
         while (item := self._next()) is not None:

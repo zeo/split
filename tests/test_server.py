@@ -142,6 +142,14 @@ def test_mutations_need_the_token(client, tmp_path):
     assert client.post("/api/jobs", json=body).status_code == 403
     assert client.post("/api/jobs", json=body, headers={"x-split-token": "nope"}).status_code == 403
     assert client.delete("/api/models/deux").status_code == 403
+    assert client.post("/api/warm").status_code == 403
+
+
+def test_staging_warms_the_engine(client, monkeypatch):
+    calls = []
+    monkeypatch.setattr(client.jobs, "warm", lambda: calls.append(True))
+    assert authed(client, "POST", "/api/warm").json() == {"warming": True}
+    assert calls == [True]
 
 
 def test_errors_and_query_flags_keep_their_shape(client):

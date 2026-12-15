@@ -55,6 +55,13 @@ class FakeSupervisor:
     def alive(self) -> bool:
         return self.running
 
+    def probe(self):
+        # like a first launch: nothing remembered, so the worker starts with the app
+        return None
+
+    def remember(self, device: dict) -> None:
+        self.remembered = device
+
     def send(self, request: dict) -> None:
         self.ensure()
         self.requests.append(request)

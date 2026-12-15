@@ -12,6 +12,7 @@ dates are release-tag dates.
 
 ### fixes
 - an idle window no longer wakes the local server ten times a second; it now sleeps until the page asks for something
+- split no longer loads the separation engine (about 490 MiB) at every launch: after the first run it remembers the device for the badge and starts the engine when you add a file, so it is ready while you pick a task. A new graphics driver, card or app version makes it check again at launch
 - after two minutes with an empty queue, split releases the separation worker and its model memory. Playback stays available; the next job starts the worker again, so it may take a few extra seconds
 - overlapping exports no longer overwrite each other, and a failed export cleans up that song's partial stems instead of stopping a command-line batch
 - MP3 and FLAC jobs finish sooner: stems are now encoded side by side, which takes about 8 seconds off a three-minute six-stem MP3 job

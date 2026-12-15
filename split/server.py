@@ -570,6 +570,12 @@ def create_app(
         lossless = path.parent / "lossless" / f"{path.stem}.flac"
         return job, lossless if lossless.is_file() else path
 
+    @route("POST", "/api/warm", guarded=True)
+    def warm() -> dict:
+        # the page stages a file: load the engine while the user picks a task
+        store().warm()
+        return {"warming": True}
+
     @route("POST", "/api/scan", guarded=True)
     async def scan_paths(request: Request) -> dict:
         found = await asyncio.to_thread(scan, (await _body(request)).get("paths") or [])

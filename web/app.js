@@ -388,6 +388,8 @@ const staged = new StagedList($("staged-list"), $("staged-title"), renderStage);
 
 function stage(items) {
   staged.add(items);
+  // A job is likely: start the engine now so it is ready by the time a task is picked.
+  if (staged.size) api.post("/api/warm").catch(() => {});
   selectJob(null);
   notice("");
   renderStage();

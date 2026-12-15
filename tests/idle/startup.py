@@ -1,8 +1,9 @@
 """Bounded Windows startup comparison; run only on a disposable desktop.
 
-The deferred arm skips the unconditional startup ensure() on an empty queue,
-not the ready/fatal handshake on a real request. No synthetic device or modified
-badge. See .github/workflows/startup.yml. No setting leaks into Split.
+The deferred arm is the app's default: the device comes from hardware.probe()
+(SPLIT_DEVICE=cpu here) and the worker starts when a file is staged. The eager
+arm forgets the probe, as on a first launch, so the worker starts with the app.
+See .github/workflows/startup.yml. No setting leaks into Split.
 """
 
 import time
@@ -26,15 +27,12 @@ def failing_worker(inbox, outbox):
 class ObservedSupervisor(Supervisor):
     def __init__(self, defer, fail):
         super().__init__(target=failing_worker if fail else measure.offline_worker)
-        self.skip_warmup = defer
+        self.defer = defer
         self.handshake = None
         self.retired = None
 
-    def ensure(self):
-        if self.skip_warmup:
-            self.skip_warmup = False
-            return
-        super().ensure()
+    def probe(self):
+        return super().probe() if self.defer else None
 
     def receive(self, timeout):
         event = super().receive(timeout)
@@ -97,9 +95,9 @@ class Trial:
 
         failed = self.workload == "fault"
         if self.deferred:
-            if supervisor.process or supervisor.device or supervisor.fatal or supervisor.handshake:
-                raise RuntimeError("Unexpected device or work before demand")
-            expect("document.querySelector('#device').textContent === 'starting'")
+            if supervisor.process or supervisor.fatal or supervisor.handshake:
+                raise RuntimeError("Unexpected work before demand")
+            expect("document.querySelector('#device').textContent === 'cpu only'")
         elif failed:
             expect("document.querySelector('#device').textContent === 'engine failed'")
         else:
@@ -117,15 +115,20 @@ class Trial:
         js("document.dispatchEvent(new KeyboardEvent('keydown', {key:'s'}))")
         if not _hand_off([str(tone)]):
             raise RuntimeError("Could not stage generated audio")
+        staged = time.monotonic()
         expect("document.querySelectorAll('#staged-list > *').length === 1")
         begin = time.monotonic()
         js("document.querySelector('#go').click()")
         if failed:
             expect("document.querySelector('#device').textContent === 'engine failed'")
             expect("document.querySelector('#jobs .job[data-status=error]') !== null")
-            if not supervisor.fatal or supervisor.device:
+            if not supervisor.fatal:
                 raise RuntimeError("Deferred initialization error not reported")
-            print(f"{label} fatal after submit: {supervisor.handshake - begin:.3f}s", flush=True)
+            print(
+                f"{label} fatal after submit: {supervisor.handshake - begin:.3f}s, "
+                f"after staging: {supervisor.handshake - staged:.3f}s",
+                flush=True,
+            )
             return
         expect("document.querySelector('#device').textContent === 'cpu only'")
         expect(
@@ -140,6 +143,7 @@ class Trial:
         print(
             f"{label} submit at {begin - self.start:.3f}s, "
             f"handshake relative to submit {supervisor.handshake - begin:.3f}s, "
+            f"to staging {supervisor.handshake - staged:.3f}s, "
             f"preview ready {ready - begin:.3f}s, seek {time.monotonic() - begin:.3f}s",
             flush=True,
         )
