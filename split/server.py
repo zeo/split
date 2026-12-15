@@ -119,11 +119,6 @@ def _save_upload(upload, dest: Path, previous=None) -> None:
         with suppress(OSError):
             previous.close()
 
-    def copy(output):
-        while block := upload.read(1 << 20):
-            output.write(block)
-            del block  # don't hold the previous MiB across the next read
-
     # A failed copy has no job to clean it up. Claim a fresh inbox file
     # directly; only replacements need staging to protect the old contents.
     try:
@@ -132,12 +127,12 @@ def _save_upload(upload, dest: Path, previous=None) -> None:
         with TemporaryDirectory(dir=dest.parent) as folder:
             partial = Path(folder) / "upload"
             with partial.open("xb") as staged:
-                copy(staged)
+                paths.copy_audio(upload, staged)
             partial.replace(dest)
         return
     try:
         with output:
-            copy(output)
+            paths.copy_audio(upload, output)
     except BaseException:
         with suppress(OSError):
             dest.unlink(missing_ok=True)

@@ -495,18 +495,25 @@ def test_export_continues_after_short_reads(client, tmp_path, monkeypatch):
     export = tmp_path / "export"
     export.mkdir()
     open_file = Path.open
+    requested = []
 
     def short_reads(path, mode="r", *args, **kwargs):
         handle = open_file(path, mode, *args, **kwargs)
         if mode == "rb" and path == source:
             read = handle.read
-            handle.read = lambda count: read(min(count, 65539))
+
+            def short(count):
+                requested.append(count)
+                return read(min(count, 65539))
+
+            handle.read = short
         return handle
 
     monkeypatch.setattr(Path, "open", short_reads)
     response = authed(client, "POST", f"/api/jobs/{job['id']}/export", json={"folder": str(export)})
     assert response.status_code == 200
     target = export / "Song - vocals.wav"
+    assert 0 < max(requested) <= 256 << 10
     assert target.read_bytes() == payload
     assert not target.samefile(source)
 
@@ -560,6 +567,19 @@ def test_save_upload_releases_only_the_previous_parser_spool(tmp_path, size):
         current.seek(0)
         server._save_upload(current, second, current)
         assert not current.closed and second.read_bytes() == b"more"
+
+
+def test_upload_handles_short_reads_with_bounded_scratch_space(tmp_path):
+    payload = np.random.default_rng(42).bytes((2 << 20) + 37)
+
+    class ShortReads(io.BytesIO):
+        def read(self, size=-1):
+            assert 0 < size <= 256 << 10
+            return super().read(min(size, 65539))
+
+    dest = tmp_path / "upload.wav"
+    server._save_upload(ShortReads(payload), dest)
+    assert dest.read_bytes() == payload
 
 
 def test_failed_copy_keeps_the_current_spool_and_close_errors_do_not_block_the_next(tmp_path, monkeypatch):

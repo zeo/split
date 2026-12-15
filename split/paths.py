@@ -144,6 +144,13 @@ def free_stem_names(
         number += 1
 
 
+def copy_audio(source, dest) -> None:
+    """Bound each simultaneous upload or stem export to one 256 KiB read."""
+    while block := source.read(256 << 10):
+        dest.write(block)
+        del block  # don't hold the previous block during the next read
+
+
 def export_stems(
     source_dir: Path,
     outputs: dict[str, str],
@@ -178,10 +185,7 @@ def export_stems(
                     break
                 rollback.callback(target.unlink, missing_ok=True)
                 with dest, source.open("rb") as src:
-                    # Drop the old block before the next read; copyfileobj keeps both live.
-                    while block := src.read(1 << 20):
-                        dest.write(block)
-                        del block
+                    copy_audio(src, dest)
             else:
                 rollback.pop_all()
                 return targets
