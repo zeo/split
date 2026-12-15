@@ -411,22 +411,23 @@ async function separate() {
   $("go").disabled = true;
   const stillFollowing = beginFollow();
   try {
-    const created = [];
+    let firstId;
     // each batch leaves the staging list once it is queued, so a failure in the next one is not resent twice
     if (local.length) {
       const paths = local.filter((s) => s.path).map((s) => s.path);
       const stems = local.filter((s) => s.stemOf).map((s) => s.stemOf);
-      created.push(...(await api.post("/api/jobs", { ...settings, paths, stems_of: stems })).jobs);
+      firstId = await api.submit({ ...settings, paths, stems_of: stems });
       staged.remove(local);
     }
     if (files.length) {
       const form = new FormData();
       for (const [key, value] of Object.entries(settings)) form.append(key, Array.isArray(value) ? value.join(",") : String(value));
       for (const { file } of files) form.append("files", file);
-      created.push(...(await api.post("/api/jobs", form)).jobs);
+      const uploadId = await api.submit(form);
+      firstId ??= uploadId;
       staged.remove(files);
     }
-    if (stillFollowing()) selectJob(created[0]?.id ?? null);
+    if (stillFollowing()) selectJob(firstId ?? null);
   } catch (error) {
     notice(error.message);
   } finally {

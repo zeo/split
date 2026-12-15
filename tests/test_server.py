@@ -155,6 +155,37 @@ def test_job_validation(client, body, message):
     assert message in response.json()["detail"]
 
 
+def test_receipt_only_changes_the_reply_not_which_jobs_are_submitted(client, tmp_path):
+    url = "/api/jobs?receipt=true"
+    first, second = [str(song_in(tmp_path / name, name + ".wav")) for name in ("first", "second")]
+    paths = {"task": "vocals", "paths": [first, second, first]}
+    assert client.post(url, json=paths).status_code == 403
+    assert authed(client, "POST", url, json={"task": "vocals", "paths": []}).status_code == 400
+    booked = authed(client, "POST", url, json=paths).json()
+    assert booked == {"first_id": booked["first_id"], "count": 2}
+    assert wait_for(client.jobs, booked["first_id"])["source"] == first
+
+    stem = {"job": booked["first_id"], "stem": "vocals"}
+    mixed = authed(client, "POST", url, json={"task": "vocals", "paths": [second], "stems_of": [stem]}).json()
+    assert mixed == {"first_id": mixed["first_id"], "count": 2}
+    assert wait_for(client.jobs, mixed["first_id"])["source"] == second
+
+    files = [("files", (f"upload-{i}.wav", b"RIFF", "audio/wav")) for i in range(3)]
+    upload = authed(client, "POST", url, data={"task": "vocals"}, files=files).json()
+    assert upload == {"first_id": upload["first_id"], "count": 3}
+    assert wait_for(client.jobs, upload["first_id"])["name"] == "upload-0"
+    queued = client.get("/api/state").json()["jobs"]
+    assert sorted(j["name"] for j in queued) == [
+        "first",
+        "first (vocals)",
+        "second",
+        "second",
+        "upload-0",
+        "upload-1",
+        "upload-2",
+    ]
+
+
 def test_path_job_round_trip(client, tmp_path):
     song = tmp_path / "My   Song.flac"
     song.write_bytes(b"x")

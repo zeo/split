@@ -5,6 +5,31 @@ globalThis.document = { querySelector: () => ({ content: "test-token" }) };
 const { api, catalogUpdates, exportSession, subscribe, takeOffer, waveform } = await import("../../web/api.js");
 delete globalThis.document;
 
+test("submitting follows the first queued ID from receipts and legacy servers", async (t) => {
+  const local = { task: "vocals", paths: ["a.wav", "b.wav"] };
+  const upload = new FormData();
+  upload.append("task", "vocals");
+  const replies = [
+    { first_id: "a", count: 2 },
+    { jobs: [{ id: "c" }, { id: "d" }] },
+    { detail: "Attach at least one file" },
+  ];
+  const send = t.mock.method(globalThis, "fetch", async () => {
+    const reply = replies.shift();
+    return { ok: !reply.detail, json: async () => reply };
+  });
+  assert.equal(await api.submit(local), "a");
+  assert.equal(await api.submit(upload), "c");
+  await assert.rejects(api.submit(upload), /Attach at least one file/);
+  for (const { arguments: [url, options] } of send.mock.calls) {
+    assert.equal(url, "/api/jobs?receipt=true");
+    assert.equal(options.method, "POST");
+    assert.equal(options.headers["x-split-token"], "test-token");
+  }
+  assert.equal(send.mock.calls[0].arguments[1].body, JSON.stringify(local));
+  assert.equal(send.mock.calls[1].arguments[1].body, upload);
+});
+
 test("stream references follow the previous order and never cross reconnects", (t) => {
   const sources = [], snapshots = [], progress = [];
   globalThis.EventSource = class {

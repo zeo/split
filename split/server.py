@@ -389,8 +389,15 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
         )
 
     @app.post("/api/jobs", dependencies=[Depends(guard)])
-    async def create_jobs(request: Request) -> dict:
+    async def create_jobs(request: Request, receipt: bool = False) -> dict:
+        # The app follows the first submitted job. Its event stream delivers
+        # all the records, so don't also retain and serialize them here.
         created = []
+
+        def enqueue(spec: dict) -> None:
+            job = store().submit(spec)
+            created.append(job["id"] if receipt else job)
+
         if request.headers.get("content-type", "").startswith("multipart/form-data"):
             form = await request.form()
             spec = _validate(
@@ -408,34 +415,33 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
                 dest = inbox / f"{uuid.uuid4().hex}{suffix if _SUFFIX.fullmatch(suffix) else ''}"
                 previous = uploads[index - 1].file if index else None
                 await asyncio.to_thread(_save_upload, upload.file, dest, previous)
-                created.append(
-                    store().submit(
-                        {
-                            **spec,
-                            "source": str(dest),
-                            "owns_source": True,
-                            "name": safe_name(Path(upload.filename or "audio").stem),
-                        }
-                    )
+                enqueue(
+                    {
+                        **spec,
+                        "source": str(dest),
+                        "owns_source": True,
+                        "name": safe_name(Path(upload.filename or "audio").stem),
+                    }
                 )
-            return {"jobs": created}
-        return await asyncio.to_thread(submit_paths, await _body(request))
+        else:
+            await asyncio.to_thread(submit_paths, await _body(request), enqueue)
+        if receipt:
+            return {"first_id": created[0], "count": len(created)}
+        return {"jobs": created}
 
-    def submit_paths(body: dict) -> dict:
-        created = []
+    def submit_paths(body: dict, enqueue) -> None:
         spec = _validate(body)
         sources = scan(body.get("paths") or [])
         stems = [stem_source(item) for item in body.get("stems_of") or []]
         if not sources and not stems:
             raise HTTPException(400, "Add at least one file")
         for source in sources:
-            created.append(store().submit({**spec, "source": str(source), "name": safe_name(source.stem)}))
+            enqueue({**spec, "source": str(source), "name": safe_name(source.stem)})
         for job, path in stems:
             # the stem is copied so the new job keeps its input even after the old job is removed
             dest = store().store_upload(path)
             name = safe_name(f"{job['name']} ({path.stem})")
-            created.append(store().submit({**spec, "source": str(dest), "owns_source": True, "name": name}))
-        return {"jobs": created}
+            enqueue({**spec, "source": str(dest), "owns_source": True, "name": name})
 
     def scan(entries: list[str]) -> list[Path]:
         try:

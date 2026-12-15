@@ -22,6 +22,11 @@ export const api = {
   get: (url) => request("GET", url),
   post: (url, body) => request("POST", url, body ?? {}),
   remove: (url) => request("DELETE", url),
+  async submit(body) {
+    const reply = await request("POST", "/api/jobs?receipt=true", body);
+    // A server from before receipts returns the full list.
+    return reply.first_id ?? reply.jobs?.[0]?.id;
+  },
 };
 
 // A job completion and a model action can refresh the catalog at the same time.
