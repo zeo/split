@@ -647,6 +647,88 @@ test("a failed buffered load invalidates a play still waiting for the audio cont
   assert.equal(started.length, 0);
 });
 
+test("playing during the grace period cancels suspension, even after pause", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ctx = mixer.context;
+  ctx.state = "running";
+  ctx.suspend = t.mock.fn();
+  assert.ok(await mixer.load([{ stem: "next", url: "next" }], 30));
+  t.mock.timers.tick(9999);
+  assert.ok(await mixer.play());
+  t.mock.timers.tick(5000);
+  mixer.pause();
+  t.mock.timers.tick(15000);
+  assert.equal(ctx.suspend.mock.callCount(), 0);
+});
+
+test("first play sets the current mix before starting a suspended preview", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ctx = mixer.context;
+  ctx.state = "running";
+  ctx.suspend = async () => { ctx.state = "suspended"; };
+  const resume = Promise.withResolvers();
+  ctx.resume = async () => { await resume.promise; ctx.state = "running"; };
+  const names = ["original", "vocals", "drums"];
+  assert.ok(await mixer.load(names.map((stem) => ({ stem, url: stem })), 30));
+  t.mock.timers.tick(9999);
+  assert.equal(ctx.state, "running");
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(ctx.state, "suspended");
+  const events = [];
+  for (const [stem, { gain }] of mixer.channels) {
+    gain.gain.setTargetAtTime = () => {}; // no time passed for a ramp
+    gain.gain.cancelScheduledValues = (at) => events.push([stem, "cancel", at]);
+    gain.gain.setValueAtTime = (value, at) => events.push([stem, value, at]);
+  }
+  ctx.createBufferSource = () => { events.push("source"); return new FakeSource(); };
+  mixer.set("original", { mute: true });
+  const playing = mixer.play();
+  mixer.set("drums", { db: -6 });
+  resume.resolve();
+  assert.ok(await playing);
+  assert.deepEqual(events, [
+    ["original", "cancel", 0], ["original", 0, ctx.currentTime],
+    ["vocals", "cancel", 0], ["vocals", 1, ctx.currentTime],
+    ["drums", "cancel", 0], ["drums", 10 ** (-6 / 20), ctx.currentTime],
+    "source", "source", "source",
+  ]);
+  mixer.pause();
+  assert.equal(ctx.state, "running");
+});
+
+test("cancel while the device is settling never wakes it or starts a stale session", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const idle = Promise.withResolvers();
+  const ctx = mixer.context;
+  ctx.state = "running";
+  ctx.suspend = () => idle.promise;
+  ctx.resume = () => assert.fail("stale resume");
+  assert.ok(await mixer.load([{ stem: "slow", url: "slow" }], 30));
+  t.mock.timers.tick(10000);
+  const first = mixer.play();
+  await settle();
+  ctx.close = async () => {};
+  mixer.dispose();
+  assert.ok(await mixer.load([{ stem: "next", url: "next" }], 30));
+  assert.ok(await mixer.play());
+  idle.resolve();
+  assert.equal(await first, false);
+  assert.equal(started.length, 1);
+  assert.equal(mixer.playing, true);
+});
+
+test("a host refusing suspension can still load, play and seek", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  mixer.context.state = "running";
+  mixer.context.suspend = async () => { throw new Error("not supported"); };
+  assert.ok(await mixer.load([{ stem: "next", url: "next" }], 30));
+  t.mock.timers.tick(10000);
+  mixer.seek(4);
+  assert.ok(await mixer.play());
+  assert.equal(started.at(-1).started.offset, 4);
+});
+
 function stereoBuffer() {
   const samples = [new Float32Array(16), new Float32Array(16)];
   return { samples, numberOfChannels: 2, getChannelData: (i) => samples[i] };

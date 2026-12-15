@@ -5,6 +5,7 @@ const DRIFT_TOLERANCE = 0.035;
 
 const toGain = (db) => (db <= -60 ? 0 : 10 ** (db / 20));
 const MIN_LOOP = 0.25;
+const UNUSED_PREVIEW_MS = 10_000;
 
 // where playback is after `elapsed` seconds of a source that loops between start and end
 export function wrap(elapsed, loop) {
@@ -26,6 +27,14 @@ function discardSamples(buffer) {
   }
 }
 
+async function suspendContext(context) {
+  try {
+    await context.suspend();
+  } catch {
+    // An unsupported or closing host can keep the normal playback path.
+  }
+}
+
 async function closeContext(context) {
   try {
     await context.close();
@@ -40,6 +49,8 @@ export class Mixer {
     this.onPositionChange = onPositionChange;
     this.onEnded = onEnded;
     this.context = null;
+    this.idleTimer = null;
+    this.suspending = null;
     this.channels = new Map();
     this.duration = 0;
     this.offset = 0;
@@ -170,6 +181,18 @@ export class Mixer {
     }
     if (generation !== this.generation) return false;
     this.applyGains();
+    // Keep the device ready for an immediate click, but don't render
+    // silence indefinitely when the user never plays this preview.
+    if (context.state === "running" && context.suspend && !this.playing && !this.starting) {
+      this.idleTimer = setTimeout(async () => {
+        this.idleTimer = null;
+        if (generation !== this.generation || this.playing || this.starting) return;
+        const pending = suspendContext(context);
+        this.suspending = pending;
+        await pending;
+        if (this.suspending === pending) this.suspending = null;
+      }, UNUSED_PREVIEW_MS);
+    }
     return true;
   }
 
@@ -203,12 +226,22 @@ export class Mixer {
 
   async play() {
     if (this.playing || this.starting || !this.channels.size) return false;
+    clearTimeout(this.idleTimer);
+    this.idleTimer = null;
     const context = this.ensureContext();
     const attempt = {};
     this.starting = attempt;
     try {
+      if (this.suspending) {
+        await this.suspending;
+        if (this.starting !== attempt) return false;
+      }
+      const suspended = context.state === "suspended";
       await context.resume();
       if (this.starting !== attempt) return false;
+      // The clock was frozen, so ramps may not have reached their targets.
+      // Set the current balance before any source can sound.
+      if (suspended) this.applyGains(true);
       const loop = this.loop;
       this.offset = this.startPosition();
       if (this.mode === "media") {
@@ -330,11 +363,17 @@ export class Mixer {
     );
   }
 
-  applyGains() {
+  applyGains(immediate = false) {
     if (!this.context) return;
     for (const [stem, channel] of this.channels) {
       const target = this.audible(stem) ? toGain(channel.db) : 0;
-      channel.gain.gain.setTargetAtTime(target, this.context.currentTime, 0.012);
+      const param = channel.gain.gain;
+      if (immediate) {
+        param.cancelScheduledValues(0);
+        param.setValueAtTime(target, this.context.currentTime);
+      } else {
+        param.setTargetAtTime(target, this.context.currentTime, 0.012);
+      }
     }
   }
 
@@ -356,6 +395,9 @@ export class Mixer {
     this.generation++;
     this.audioRequests?.abort();
     this.audioRequests = null;
+    clearTimeout(this.idleTimer);
+    this.idleTimer = null;
+    this.suspending = null;
     this.halt();
     for (const channel of this.channels.values()) {
       if (channel.buffer && !this.samplesUsed) discardSamples(channel.buffer);
