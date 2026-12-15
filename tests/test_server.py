@@ -821,6 +821,38 @@ def test_original_mix_is_served_beside_the_stems(client, tmp_path):
     assert client.get(f"/api/jobs/{job['id']}/peaks/original").json()["peak"] == [0.9]
 
 
+@pytest.mark.parametrize("lane", ["vocals", "original"])
+def test_waveform_read_keeps_file_headers_ranges_and_live_contents(client, tmp_path, lane):
+    body = {"paths": [str(song_in(tmp_path, "song.wav"))], "task": "vocals"}
+    created = authed(client, "POST", "/api/jobs", json=body).json()
+    job = wait_for(client.jobs, created["jobs"][0]["id"])
+    path = client.jobs.job_dir(job["id"]) / "peaks" / f"{lane}.json"
+    url = f"/api/jobs/{job['id']}/peaks/{lane}"
+
+    data = json.dumps({"peak": [0.1234] * 2400, "rms": [0.0123] * 2400}).encode()
+    path.write_bytes(data)
+    expected = server.FileResponse(path, stat_result=path.stat(), media_type="application/json")
+    full = client.get(url)
+    assert full.content == data
+    assert dict(full.headers) == dict(expected.headers)
+    tag = full.headers["etag"]
+    part = client.get(url, headers={"Range": "bytes=4-10", "If-Range": tag})
+    assert part.status_code == 206 and part.content == data[4:11]
+    assert client.get(url, headers={"Range": "bytes=-12"}).content == data[-12:]
+    assert client.get(url, headers={"Range": f"bytes={len(data)}-"}).status_code == 416
+
+    larger = data + b" " * server.FileResponse.chunk_size
+    path.write_bytes(larger)
+    assert client.get(url).content == larger
+    stale = client.get(url, headers={"Range": "bytes=0-9", "If-Range": tag})
+    assert stale.status_code == 200 and stale.content == larger
+    assert stale.headers["etag"] != tag
+    path.unlink()
+    assert client.get(url).status_code == 404
+    path.mkdir()
+    assert client.get(url).status_code == 404
+
+
 @pytest.mark.parametrize("lane", ["stems/vocals", "original"])
 def test_streamed_preview_ranges_take_turns_without_truncating_the_file(client, tmp_path, lane):
     body = {"paths": [str(song_in(tmp_path, "song.wav"))], "task": "vocals"}

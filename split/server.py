@@ -597,7 +597,7 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
         return response(original(job_id), media_type="audio/flac")
 
     @app.get("/api/jobs/{job_id}/peaks/{stem}")
-    def get_peaks(job_id: str, stem: str) -> FileResponse:
+    def get_peaks(job_id: str, stem: str, request: Request) -> Response:
         if stem == "original":
             original(job_id)
         else:
@@ -605,6 +605,16 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
         path = store().job_dir(job_id) / "peaks" / f"{stem}.json"
         if not path.is_file():
             raise HTTPException(404, "No waveform for that stem")
+        # Normal waveforms fit in one chunk. Read it on this worker rather
+        # than dispatching open, read and close to separate worker calls.
+        if "range" not in request.headers:
+            with path.open("rb") as file:
+                info = os.fstat(file.fileno())
+                if info.st_size < FileResponse.chunk_size:
+                    data = file.read(info.st_size + 1)
+                    if len(data) == info.st_size:
+                        response = FileResponse(path, stat_result=info, media_type="application/json")
+                        return Response(data, headers=response.headers)
         return FileResponse(path, media_type="application/json")
 
     # Share CRC scans across repeat and concurrent clicks, never the audio itself.
