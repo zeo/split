@@ -7,7 +7,6 @@ import json
 import os
 import sys
 import tempfile
-import urllib.request
 from pathlib import Path
 
 from . import __version__, catalog, paths
@@ -99,6 +98,8 @@ def _download(ids: list[str]) -> int:
 
 def _app_busy() -> bool:
     """True while the desktop app has a job queued or running, which would share the gpu with this run."""
+    import urllib.request
+
     from .jobs import ACTIVE
 
     try:
