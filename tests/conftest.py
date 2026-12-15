@@ -147,8 +147,15 @@ def make_jobs(tmp_path):
 def wait_for(jobs: Jobs, job_id: str, statuses=FINISHED, timeout: float = 5.0) -> dict:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        record = jobs.get(job_id)
+        with jobs.lock:
+            seen = jobs.version, jobs.tick
+            record = jobs.get(job_id)
         if record and record["status"] in statuses:
             return record
-        time.sleep(0.02)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        # The existing wait rechecks the version before blocking. Keep the
+        # 20ms poll as a fallback for test-only mutations without a notification.
+        jobs.wait(seen, min(remaining, 0.02))
     raise AssertionError(f"{job_id} stuck at {jobs.get(job_id)}")
