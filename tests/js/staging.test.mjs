@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { StagedList, bindJobRows, queueProgress, queueRetries, stepsForStems, syncJobRows, syncModelRows, updateJobBar, updateTaskLabel } from "../../web/staging.js";
+import { StagedList, bindJobRows, queueProgress, queueRetries, stepsForStems, syncJobRows, syncModelRows, updateJobBar, updateTaskLabel, uploadGroups } from "../../web/staging.js";
 
 function fixture() {
   const children = new Set();
@@ -50,6 +50,28 @@ test("staging and removing preserve other rows, their order and the remove butto
   second.button.click();
   assert.equal(title.textContent, "0 files ready");
   assert.deepEqual(rows(), []);
+});
+
+test("multipart groups bound the local spool without splitting, reordering or losing files", () => {
+  const mb = 1024 * 1024;
+  const files = [0, 7 * mb, 9 * mb, 1, 25 * mb, 2, 0].map((size) => ({ file: { size } }));
+  assert.deepEqual([...uploadGroups([])], []);
+  const groups = [...uploadGroups(files)];
+  assert.deepEqual(groups.map((group) => group.length), [3, 1, 1, 2]);
+  assert.ok(groups.flat().every((item, index) => item === files[index]));
+  const tooMany = Array(1001).fill(files[4]);
+  assert.deepEqual([...uploadGroups(tooMany)], [tooMany]);
+});
+
+test("only acknowledged upload groups leave staging after a failed batch", () => {
+  const { staged } = fixture();
+  const files = ["a", "b", "c"].map((key) => ({ key, name: key, file: { size: 12 * 1024 * 1024 } }));
+  staged.add(files);
+  const groups = uploadGroups(staged.items());
+  staged.remove(groups.next().value);
+  assert.equal(groups.next().value[0], files[1]);
+  // The second request failed. Retry only the two remaining files.
+  assert.deepEqual([...uploadGroups(staged.items())], [[files[1]], [files[2]]]);
 });
 
 test("finishing an old batch leaves new entries, including a re-added file, in place", () => {

@@ -1,7 +1,7 @@
 import { api, catalogUpdates, exportSession, native, subscribe, takeOffer, waveform, whenNative } from "./api.js";
 import { drawLaneWave, formatTime, observeLanes, playbackFrames, removeLanes, revealPlayed, rulerRenderer, TimelineDrag } from "./lanes.js";
 import { Mixer } from "./mixer.js";
-import { StagedList, bindJobRows, downloading, queueProgress, queueRetries, stepsForStems, syncJobRows, syncModelRows, updateJobBar, updateTaskLabel } from "./staging.js";
+import { StagedList, bindJobRows, downloading, queueProgress, queueRetries, stepsForStems, syncJobRows, syncModelRows, updateJobBar, updateTaskLabel, uploadGroups } from "./staging.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -419,13 +419,13 @@ async function separate() {
       firstId = await api.submit({ ...settings, paths, stems_of: stems });
       staged.remove(local);
     }
-    if (files.length) {
+    for (const group of uploadGroups(files)) {
       const form = new FormData();
       for (const [key, value] of Object.entries(settings)) form.append(key, Array.isArray(value) ? value.join(",") : String(value));
-      for (const { file } of files) form.append("files", file);
+      for (const { file } of group) form.append("files", file);
       const uploadId = await api.submit(form);
       firstId ??= uploadId;
-      staged.remove(files);
+      staged.remove(group);
     }
     if (stillFollowing()) selectJob(firstId ?? null);
   } catch (error) {
