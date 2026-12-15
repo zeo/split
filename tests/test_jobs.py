@@ -197,6 +197,78 @@ def test_errors_clear_the_work_folder(make_jobs, tmp_path):
     assert not (jobs.job_dir(record["id"]) / "work").exists()
 
 
+@pytest.mark.parametrize("reply", ["fail", "garbled", "crash", "hang"])
+def test_failed_final_encode_drops_unpublished_outputs(make_jobs, tmp_path, monkeypatch, reply):
+    jobs = make_jobs(reply)
+    source = tmp_path / "input.wav"
+    source.write_bytes(b"keep")
+    key = jobs.submit(spec(source, format="mp3"))["id"]
+    folder = jobs.job_dir(key)
+    send = jobs.supervisor.send
+    encoding = threading.Event()
+
+    def partial(request):
+        send(request)
+        dest = Path(request["job_dir"])
+        for name in ["vocals.mp3", "original.flac", "lossless/vocals.flac", "peaks/vocals.json"]:
+            path = dest / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(b"partial")
+        encoding.set()
+
+    monkeypatch.setattr(jobs.supervisor, "send", partial)
+    jobs.start()
+    assert encoding.wait(3)
+    if reply == "hang":
+        assert not (folder / "vocals.mp3").exists()
+        assert jobs.cancel(key)
+    result = wait_for(jobs, key)
+    assert result["status"] == ("cancelled" if reply == "hang" else "error")
+    assert result["outputs"] == {}
+    assert {p.name for p in folder.iterdir()} <= {"job.json", "error.log"}
+    assert source.read_bytes() == b"keep"
+
+
+@pytest.mark.parametrize("failure", ["collision", "rename", "missing"])
+def test_unpublishable_stems_leave_no_partial_set(make_jobs, tmp_path, monkeypatch, failure):
+    jobs = make_jobs()
+    key = jobs.submit(spec(tmp_path / "song.wav", format="mp3"))["id"]
+    folder = jobs.job_dir(key)
+    previous = folder / "vocals.mp3"
+    expected = {"job.json", "error.log"}
+    if failure == "collision":
+        previous.write_bytes(b"existing")
+        expected.add(previous.name)
+    elif failure == "rename":
+        rename = Path.rename
+        moved = []
+
+        def interrupt(path, target):
+            if target.parent == folder:
+                if moved:
+                    raise OSError("second rename failed")
+                moved.append(path)
+            return rename(path, target)
+
+        monkeypatch.setattr(Path, "rename", interrupt)
+    else:
+        send = jobs.supervisor.send
+
+        def missing(request):
+            send(request)
+            (Path(request["job_dir"]) / "original.flac").unlink()
+
+        monkeypatch.setattr(jobs.supervisor, "send", missing)
+    jobs.start()
+    result = wait_for(jobs, key)
+    assert result["status"] == "error" and not result["outputs"]
+    assert {p.name for p in folder.iterdir()} == expected
+    if failure == "collision":
+        assert previous.read_bytes() == b"existing"
+    if failure == "rename":
+        assert moved
+
+
 def test_a_broken_reply_fails_one_job_and_the_queue_goes_on(make_jobs, tmp_path):
     jobs = make_jobs("garbled")
     jobs.start()

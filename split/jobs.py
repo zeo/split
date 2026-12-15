@@ -549,6 +549,27 @@ class Jobs:
         # (and thus undeletable) without blocking queue reads during cleanup.
         shutil.rmtree(self.job_dir(job_id) / "work", ignore_errors=True)
 
+    def _publish(self, job_id: str, outputs: dict, original: str | None) -> None:
+        """Only expose encoded files from a complete worker reply."""
+        folder = self.job_dir(job_id)
+        staged = folder / "work"
+        required = set(outputs.values())
+        if original:
+            required.add(original)
+        # Match direct children rather than constructing paths from a reply.
+        names = required | {"peaks", "lossless"}
+        found = {p.name: p for p in staged.iterdir() if p.name in names}
+        if not required.issubset(found) or any(not found[name].is_file() for name in required):
+            raise FileNotFoundError("Missing encoded output")
+        with contextlib.ExitStack() as rollback:
+            for name, path in found.items():
+                target = folder / name
+                if target.exists(follow_symlinks=False):
+                    raise FileExistsError(target)
+                path.rename(target)
+                rollback.callback(target.rename, path)
+            rollback.pop_all()
+
     def _abandon(self, kind: str, key: str, trace: str) -> None:
         """Fail the item that broke the loop, so the queue moves on instead of stalling for good."""
         # the worker may still be busy with the request, and the next one must not queue behind it
@@ -610,7 +631,11 @@ class Jobs:
             self.current = job_id
             self._save(record)
             self._changed()
-            request = {"kind": "separate", "key": job_id, "job_dir": str(self.root / job_id), **record}
+            # Encoders can leave partial stems, previews and lossless copies
+            # when interrupted. Stage all worker writes under the same scratch
+            # tree we already discard on cancellation, failure or a bad reply.
+            staging = self.job_dir(job_id) / "work"
+            request = {"kind": "separate", "key": job_id, "job_dir": str(staging), **record}
             upcoming = next((self.records[key] for kind, key in self.pending if kind == "job"), None)
         if upcoming is not None:
             self.prefetch(upcoming)
@@ -623,27 +648,27 @@ class Jobs:
                 self._progressed()
 
         result = self._exchange(request, on_event)
-        if result["type"] != "done":
-            self._discard_work(job_id)
+        completed = None
+        if result["type"] == "done":
+            completed = {
+                "outputs": result["outputs"],
+                "duration": result["duration"],
+                "trim_db": result.get("trim_db", 0.0),
+                "notes": result.get("notes", []),
+                "original": result.get("original"),
+            }
+            self._publish(job_id, completed["outputs"], completed["original"])
+        self._discard_work(job_id)
         with self.lock:
             self.current = None
-            if result["type"] == "done":
-                self._finish(
-                    record,
-                    "done",
-                    outputs=result["outputs"],
-                    duration=result["duration"],
-                    trim_db=result.get("trim_db", 0.0),
-                    notes=result.get("notes", []),
-                    original=result.get("original"),
-                )
+            if completed is not None:
+                self._finish(record, "done", **completed)
+            elif result["type"] == "cancelled":
+                self._finish(record, "cancelled")
             else:
-                if result["type"] == "cancelled":
-                    self._finish(record, "cancelled")
-                else:
-                    if trace := result.get("trace"):
-                        (self.root / job_id / "error.log").write_text(trace, encoding="utf-8")
-                    self._finish(record, "error", error=result["message"], error_kind=result["kind"])
+                if trace := result.get("trace"):
+                    (self.root / job_id / "error.log").write_text(trace, encoding="utf-8")
+                self._finish(record, "error", error=result["message"], error_kind=result["kind"])
 
     def _run_download(self, model_id: str) -> None:
         with self.lock:
