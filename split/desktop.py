@@ -258,8 +258,11 @@ def main(argv: list[str] | None = None) -> int:
     if _hand_off(files):
         return 0
 
+    import logging
+
     import webview
     from webview.dom import DOMEventHandler
+    from webview.errors import JavascriptException
 
     from .server import create_app, http_server
 
@@ -306,7 +309,18 @@ def main(argv: list[str] | None = None) -> int:
         app.state.open_files([p for p in dropped if p])
 
     def wire_events() -> None:
-        window.dom.document.events.dragover += DOMEventHandler(lambda _: None, prevent_default=True)
+        try:
+            window.evaluate_js(
+                'if (!document) throw new Error("Element with pywebview-id document not found", '
+                '{ cause: "ELEMENT_NOT_FOUND" }); '
+                'document.addEventListener("dragover", function (event) { event.preventDefault(); }); null;'
+            )
+        except JavascriptException as exc:
+            logger = logging.getLogger("pywebview")
+            if exc.args[0].get("cause") == "ELEMENT_NOT_FOUND":
+                logger.warning("Element with id document has been removed")
+            else:
+                logger.exception(exc)
         window.dom.document.events.drop += DOMEventHandler(on_drop, prevent_default=True)
 
     window.events.loaded += wire_events
