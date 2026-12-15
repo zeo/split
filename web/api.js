@@ -66,15 +66,38 @@ export function takeOffer(state, seq) {
 // one stream carries a full snapshot whenever jobs, downloads or the device change,
 // and lighter progress events with the running numbers in between
 export function subscribe(onSnapshot, onProgress) {
-  let source;
   const open = () => {
-    source = new EventSource("/api/events");
-    source.onmessage = (event) => onSnapshot(JSON.parse(event.data));
-    source.addEventListener("progress", (event) => onProgress(JSON.parse(event.data)));
-    source.onerror = () => {
+    const source = new EventSource("/api/events?compact=true");
+    // Each stream starts fresh. Integers refer to unchanged rows in the
+    // preceding snapshot, even after additions, removals or reordering.
+    let previous = [];
+    const reconnect = () => {
+      if (!previous) return;
+      previous = null;
       source.close();
       setTimeout(open, 1500);
     };
+    source.onmessage = (event) => {
+      if (!previous) return;
+      let snapshot;
+      try {
+        snapshot = JSON.parse(event.data);
+      } catch {
+        return reconnect();
+      }
+      const jobs = snapshot?.jobs;
+      if (!Array.isArray(jobs)) return reconnect();
+      for (let i = 0; i < jobs.length; i++) {
+        if (typeof jobs[i] === "number") jobs[i] = previous[jobs[i]];
+        if (!jobs[i]?.id) return reconnect();
+      }
+      previous = jobs;
+      onSnapshot(snapshot);
+    };
+    source.addEventListener("progress", (event) => {
+      if (previous) onProgress(JSON.parse(event.data));
+    });
+    source.onerror = reconnect;
   };
   open();
 }

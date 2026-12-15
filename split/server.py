@@ -25,7 +25,7 @@ from starlette.background import BackgroundTask
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import __version__, catalog, media, paths, weights
-from .jobs import Jobs
+from .jobs import FINISHED, Jobs
 from .updates import UpdateError, Updates
 
 TOKEN_HEADER = "x-split-token"
@@ -148,6 +148,22 @@ def _reveal(target: Path) -> None:
         subprocess.Popen(["xdg-open", str(target if target.is_dir() else target.parent)])
 
 
+def _compact_jobs(jobs: list, previous: dict[tuple[str, str], int]) -> None:
+    """Replace unchanged jobs with their positions in this stream's last snapshot."""
+    # Queued and terminal records are immutable within a status. Retry gets
+    # a new id. Running jobs can change between ticks, so always send them.
+    positions = {}
+    for index, job in enumerate(jobs):
+        status = job["status"]
+        if status == "queued" or status in FINISHED:
+            key = (job["id"], status)
+            positions[key] = index
+            if key in previous:
+                jobs[index] = previous[key]
+    previous.clear()
+    previous.update(positions)
+
+
 def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Updates | None = None) -> FastAPI:
     token = token or secrets.token_urlsafe(24)
     holder: dict = {}
@@ -181,8 +197,11 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
     def store() -> Jobs:
         return holder["jobs"]
 
-    def snapshot() -> dict:
-        return store().snapshot() | {"update": holder["updates"].snapshot()}
+    def snapshot(previous: dict | None = None) -> dict:
+        data = store().snapshot() | {"update": holder["updates"].snapshot()}
+        if previous is not None:
+            _compact_jobs(data["jobs"], previous)
+        return data
 
     def guard(request: Request) -> None:
         # a custom header forces a cors preflight, which this server never approves
@@ -236,10 +255,12 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
         return snapshot()
 
     @app.get("/api/events")
-    async def events(request: Request) -> StreamingResponse:
+    async def events(request: Request, compact: bool = False) -> StreamingResponse:
         async def stream():
             # Omit repeated JSON whitespace without building a new encoder on every tick.
             encode = json.JSONEncoder(separators=(",", ":")).encode
+            # Each connection starts with a self-contained snapshot, including reconnects.
+            previous = {} if compact else None
             seen = (-1, -1)
             while not await request.is_disconnected():
                 latest = await asyncio.to_thread(store().wait, seen, 15.0)
@@ -248,7 +269,7 @@ def create_app(jobs: Jobs | None = None, token: str | None = None, updates: Upda
                     continue
                 # a full snapshot only when the list itself changed; ticks carry the running numbers
                 if latest[0] != seen[0]:
-                    yield f"data: {encode(snapshot())}\n\n"
+                    yield f"data: {encode(snapshot(previous))}\n\n"
                 else:
                     yield f"event: progress\ndata: {encode(store().progress())}\n\n"
                 seen = latest

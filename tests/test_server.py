@@ -1,9 +1,13 @@
+import asyncio
 import io
+import json
 import threading
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import aclosing
 from pathlib import Path
 from tempfile import SpooledTemporaryFile
+from unittest.mock import AsyncMock
 from urllib.parse import unquote
 
 import numpy as np
@@ -34,6 +38,63 @@ def test_index_carries_the_session_token(client):
     page = client.get("/")
     assert page.status_code == 200
     assert f'<meta name="split-token" content="{TOKEN}">' in page.text
+
+
+def test_only_opted_in_streams_reuse_unchanged_rows(client, tmp_path):
+    song = tmp_path / "song.wav"
+    song.write_bytes(b"x")
+    body = {"paths": [str(song)], "task": "vocals"}
+    job = authed(client, "POST", "/api/jobs", json=body).json()["jobs"][0]
+    wait_for(client.jobs, job["id"])
+    initial = client.get("/api/state").json()
+    events = next(route.endpoint for route in client.app.routes if route.path == "/api/events")
+    request = AsyncMock()
+    request.is_disconnected.return_value = False
+
+    async def read(stream):
+        message = await anext(stream)
+        assert message.startswith("data: ")
+        return json.loads(message[6:])
+
+    async def exercise():
+        plain = (await events(request)).body_iterator
+        compact = (await events(request, compact=True)).body_iterator
+        async with aclosing(plain), aclosing(compact):
+            assert await read(compact) == await read(plain) == initial
+            client.jobs.offer(["next.wav"])
+            full = await read(plain)
+            reduced = await read(compact)
+            assert reduced == full | {"jobs": [0]}
+            assert full["jobs"][0]["id"] == job["id"]
+            assert full["opened"]["paths"] == ["next.wav"]
+            async with aclosing((await events(request, compact=True)).body_iterator) as again:
+                assert await read(again) == full
+
+    asyncio.run(exercise())
+
+
+def test_compact_jobs_follow_reordering_transitions_and_removal():
+    previous = {}
+    queued = {"id": "a", "status": "queued"}
+    done = {"id": "b", "status": "done"}
+    running = {"id": "c", "status": "running", "fraction": 0.1}
+    first = [queued, done, running]
+    server._compact_jobs(first, previous)
+    assert first == [queued, done, running]
+
+    later = running | {"fraction": 0.5}
+    retry = queued | {"id": "d"}
+    changed = [retry, later, done, queued]
+    server._compact_jobs(changed, previous)
+    assert changed == [retry, later, 1, 0]
+
+    cancelled = queued | {"status": "cancelled"}
+    failed = running | {"status": "error", "error": "failed"}
+    final = [retry, failed, cancelled]
+    server._compact_jobs(final, previous)
+    assert final == [0, failed, cancelled]
+    server._compact_jobs([], previous)
+    assert not previous
 
 
 def test_foreign_host_is_refused(client):

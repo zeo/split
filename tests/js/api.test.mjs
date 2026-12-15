@@ -2,8 +2,50 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 globalThis.document = { querySelector: () => ({ content: "test-token" }) };
-const { api, catalogUpdates, exportSession, takeOffer, waveform } = await import("../../web/api.js");
+const { api, catalogUpdates, exportSession, subscribe, takeOffer, waveform } = await import("../../web/api.js");
 delete globalThis.document;
+
+test("stream references follow the previous order and never cross reconnects", (t) => {
+  const sources = [], snapshots = [], progress = [];
+  globalThis.EventSource = class {
+    constructor(url) {
+      assert.equal(url, "/api/events?compact=true");
+      sources.push(this);
+    }
+    close() { this.closed = true; }
+    addEventListener(name, callback) { this[name] = callback; }
+    snapshot(jobs) { this.onmessage({ data: JSON.stringify({ jobs, device: "cpu" }) }); }
+  };
+  t.after(() => { delete globalThis.EventSource; });
+  const timer = t.mock.method(globalThis, "setTimeout", () => {});
+  subscribe((data) => snapshots.push(data), (tick) => progress.push(tick));
+  const [a] = sources;
+  const done = { id: "a", status: "done" }, waiting = { id: "b", status: "queued" };
+  const running = { id: "b", status: "running" }, added = { id: "c", status: "queued" };
+  a.snapshot([done, waiting]);
+  a.snapshot([added, running, 0]);
+  a.progress({ data: '{"jobs":{"b":{"fraction":0.5}}}' });
+  a.snapshot([2, 0]);
+  assert.deepEqual(progress, [{ jobs: { b: { fraction: 0.5 } } }]);
+  assert.deepEqual(snapshots.map((s) => s.jobs), [[done, waiting], [added, running, done], [done, added]]);
+  assert.equal(snapshots[2].jobs[0], snapshots[0].jobs[0]);
+  assert.equal(snapshots[2].device, "cpu");
+  a.onerror();
+  assert.ok(a.closed);
+  timer.mock.calls[0].arguments[0]();
+  sources[1].snapshot([0]); // Missing baseline: request a fresh stream, never render a stale row.
+  assert.ok(sources[1].closed);
+  assert.equal(snapshots.length, 3);
+  timer.mock.calls[1].arguments[0]();
+  sources[2].snapshot([waiting]);
+  assert.deepEqual(snapshots.at(-1).jobs, [waiting]);
+  a.snapshot([done]); // Stale messages after reconnect cannot replace the new baseline.
+  a.progress({ data: '{"jobs":{}}' });
+  assert.equal(progress.length, 1);
+  sources[2].onmessage({ data: "{" });
+  assert.ok(sources[2].closed);
+  assert.equal(snapshots.length, 4);
+});
 
 test("closing a preview drops pending peaks, including late headers and already reading bodies", async (t) => {
   const old = new AbortController();
