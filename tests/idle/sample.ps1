@@ -38,7 +38,8 @@ foreach ($sample in $report.samples) {
     # The eager worker can retire inside the 120s window: keep the actual
     # per-snapshot membership, rather than filtering out the transition.
     if ($EpochMs -and $Offset -eq 120 -and $Phase.StartsWith('eager-')) { continue }
-    $warm = ($Phase -in 'warm','preview') -or ($EpochMs -and $Offset -lt 120 -and $Phase.StartsWith('eager-'))
+    # Only a preview's job starts the worker; launch knows the device without it.
+    $warm = ($Phase -eq 'preview') -or ($EpochMs -and $Offset -lt 120 -and $Phase.StartsWith('eager-'))
     if ($warm -ne ($workers.Count -gt 0)) {
         throw "Unexpected Python worker count during $Phase"
     }

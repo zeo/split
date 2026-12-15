@@ -81,9 +81,12 @@ def exercise(window, supervisor, tone, record):
         print(f"{phase}: restore to help dialog {(time.monotonic() - start) * 1000:.0f} ms", flush=True)
         js("document.querySelector('#help-sheet').close()")
 
-    wait_for(lambda: supervisor.device is not None, "CPU device handshake")
+    # The device is known at launch without starting the worker (hardware.probe).
+    wait_for(lambda: supervisor.device is not None, "CPU device")
     expect("document.querySelector('#device')?.textContent === 'cpu only'")
-    record("warm")
+    if supervisor.process is not None:
+        raise RuntimeError("The worker started before any file was staged")
+    record("launch")
     idle("clean")
     js("document.dispatchEvent(new KeyboardEvent('keydown', {key:'s'}))")
     offer()
@@ -92,6 +95,8 @@ def exercise(window, supervisor, tone, record):
     seek()
     print(f"Post-idle fixture to first seek {time.monotonic() - start:.2f} s", flush=True)
     record("preview")
+    # From here the fixture is staged only to close a preview; keep the worker retired.
+    supervisor.quiet_staging = True
 
     def close_preview():
         offer()
@@ -147,6 +152,8 @@ def desktop_run(pipe, home, trial=None):
     supervisor = trial.supervisor() if trial else Supervisor(target=offline_worker)
     jobs = Jobs(supervisor=supervisor)
     jobs.prefetch = lambda *_: None
+    warm = jobs.warm
+    jobs.warm = lambda: None if getattr(supervisor, "quiet_staging", False) else warm()
     # Inject a fresh queue: don't migrate a checkout's legacy models.
     create = server.create_app
     server.create_app = lambda: create(jobs=jobs)
