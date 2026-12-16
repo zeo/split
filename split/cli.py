@@ -11,6 +11,9 @@ from pathlib import Path
 
 from . import __version__, catalog, paths
 
+# jobs.ACTIVE, repeated so the queue check runs without importing the queue
+ACTIVE = ("queued", "running")
+
 
 def _human(size: int) -> str:
     return f"{size / 1e9:.2f} GB" if size >= 1e8 else f"{size / 1e6:.0f} MB"
@@ -103,14 +106,21 @@ def _app_busy() -> bool:
     except (OSError, ValueError, KeyError):
         return False
 
-    import urllib.request
+    import http.client
 
-    from .jobs import ACTIVE
-
+    # straight to loopback, as the desktop hand-off does: urllib would load the system
+    # certificates and send the request through any configured proxy
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state", timeout=3) as reply:
+        app = http.client.HTTPConnection(f"127.0.0.1:{port}", timeout=3)
+        try:
+            app.request("GET", "/api/state")
+            reply = app.getresponse()
+            if not 200 <= reply.status < 300:
+                return False
             return any(job["status"] in ACTIVE for job in json.load(reply)["jobs"])
-    except (OSError, ValueError, KeyError):
+        finally:
+            app.close()
+    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
         return False
 
 

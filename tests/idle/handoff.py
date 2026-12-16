@@ -1,8 +1,10 @@
-"""Cost of opening a file while Split is already running: a second process that hands it over.
+"""Cost of talking to a running Split from a second process: opening a file, and the CLI's queue check.
 
 A stand-in app (the real server, worker never started) listens on loopback and leaves its
-instance record. Each trial is a fresh interpreter that runs `desktop.main([file])`, which
-must hand the file to the app and exit. It prints the median of the trials as JSON.
+instance record. Each trial is a fresh interpreter. A hand-off trial runs
+`desktop.main([file])`, which must hand the file to the app and exit; a busy-check trial runs
+`cli._app_busy()`, which `split separate` asks before it loads a model, and must find the
+queue empty. It prints the median of each kind of trial as JSON.
 
     python tests/idle/handoff.py [--trials 20]
 
@@ -19,12 +21,7 @@ import threading
 import time
 from pathlib import Path
 
-TRIAL = r"""
-import os, sys, time
-started = time.perf_counter()
-from split import desktop
-imported = time.perf_counter()
-code = desktop.main([sys.argv[1]])
+REPORT = r"""
 done = time.perf_counter()
 times = os.times()
 status = {}
@@ -36,7 +33,25 @@ if os.path.exists("/proc/self/status"):
 print(code, (imported - started) * 1000, (done - imported) * 1000, (times.user + times.system) * 1000,
       status.get("VmHWM"), status.get("RssAnon"), len(sys.modules))
 """
-FIELDS = ("import_ms", "hand_off_ms", "cpu_ms", "peak_kib", "anon_kib", "modules")
+TRIALS = {
+    "hand_off": r"""
+import os, sys, time
+started = time.perf_counter()
+from split import desktop
+imported = time.perf_counter()
+code = desktop.main([sys.argv[1]])
+"""
+    + REPORT,
+    "busy_check": r"""
+import os, sys, time
+started = time.perf_counter()
+from split import cli
+imported = time.perf_counter()
+code = int(cli._app_busy())
+"""
+    + REPORT,
+}
+FIELDS = ("import_ms", "request_ms", "cpu_ms", "peak_kib", "anon_kib", "modules")
 
 
 def main() -> None:
@@ -53,7 +68,14 @@ def main() -> None:
         app = server.create_app(jobs=Jobs(supervisor=Retired()), token="t")
         offered = []
         app.state.open_files = offered.append
-        http = server.http_server(app)
+        asked = []
+
+        async def counted(scope, receive, send):
+            if scope["type"] == "http" and scope["path"] == "/api/state":
+                asked.append(scope["path"])
+            await app(scope, receive, send)
+
+        http = server.http_server(counted)
         thread = threading.Thread(target=http.run, daemon=True)
         thread.start()
         while not http.started:
@@ -62,25 +84,29 @@ def main() -> None:
         paths.instance_file().write_text(json.dumps({"pid": os.getpid(), "port": port, "token": "t"}))
         song = Path(home) / "song.wav"
         song.write_bytes(b"")
-        results = []
+        results = {kind: [] for kind in TRIALS}
         for _ in range(trials):
-            begun = time.perf_counter()
-            out = subprocess.run(
-                [sys.executable, "-c", TRIAL, str(song)], capture_output=True, text=True, check=True
-            ).stdout.split()
-            wall = (time.perf_counter() - begun) * 1000
-            if out[0] != "0":
-                raise RuntimeError("The second process did not hand the file over")
-            row = dict(zip(FIELDS, (None if v == "None" else float(v) for v in out[1:]), strict=True))
-            results.append(row | {"process_wall_ms": wall})
-        if len(offered) != trials:
-            raise RuntimeError("The app did not receive every file")
+            for kind, trial in TRIALS.items():
+                begun = time.perf_counter()
+                out = subprocess.run(
+                    [sys.executable, "-c", trial, str(song)], capture_output=True, text=True, check=True
+                ).stdout.split()
+                wall = (time.perf_counter() - begun) * 1000
+                if out[0] != "0":
+                    raise RuntimeError(f"The {kind} trial failed")
+                row = dict(zip(FIELDS, (None if v == "None" else float(v) for v in out[1:]), strict=True))
+                results[kind].append(row | {"process_wall_ms": wall})
+        if len(offered) != trials or len(asked) != trials:
+            raise RuntimeError("The app did not receive every file and every queue check")
         http.should_exit = True
         thread.join(5)
     summary = {
-        key: statistics.median(r[key] for r in results)
-        for key in results[0]
-        if all(r[key] is not None for r in results)
+        kind: {
+            key: statistics.median(r[key] for r in rows)
+            for key in rows[0]
+            if all(r[key] is not None for r in rows)
+        }
+        for kind, rows in results.items()
     }
     print(json.dumps({"trials": trials, "median": summary}, indent=1))
 

@@ -1,18 +1,16 @@
 import hashlib
+import http.client
 import http.server
 import io
 import json
 import subprocess
 import sys
 import threading
-import urllib.request
 from pathlib import Path
 
 import pytest
 
 from split import catalog, cli, desktop, media, paths, weights
-
-REAL_URLOPEN = urllib.request.urlopen
 
 
 def test_data_root_follows_split_home(isolated_home):
@@ -236,8 +234,10 @@ def test_cli_waits_its_turn_while_the_app_is_separating(tmp_path, monkeypatch, c
 
     song = tmp_path / "a.wav"
     song.write_bytes(b"x")
-    # the app answers on loopback, which the offline guard would refuse
-    monkeypatch.setattr(urllib.request, "urlopen", REAL_URLOPEN)
+    # nothing listens on the discard port, so a check sent through the proxy would miss the busy app
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("NO_PROXY", raising=False)
     monkeypatch.setattr(media, "collect", lambda inputs: [song])
     monkeypatch.setattr(cli.paths, "expose_ffmpeg", lambda: (_ for _ in ()).throw(RuntimeError("ran")))
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), State) as server:
@@ -293,14 +293,20 @@ def test_hand_off_goes_straight_to_the_open_app_whatever_the_proxy(tmp_path, mon
     assert not desktop._hand_off([song])
 
 
-@pytest.mark.parametrize("record", [None, "{"])
-def test_cli_without_valid_desktop_metadata_does_not_import_the_queue(record, monkeypatch):
+@pytest.mark.parametrize("record", [None, "{", '{"port": 1}', '{"port": null}'])
+def test_cli_busy_check_does_not_import_the_queue(record, monkeypatch):
     instance = paths.instance_file()
     if record is not None:
         instance.parent.mkdir(parents=True, exist_ok=True)
         instance.write_text(record)
     monkeypatch.setitem(sys.modules, "split.jobs", None)
     assert not cli._app_busy()
+
+
+def test_cli_counts_the_same_statuses_as_active_as_the_queue():
+    from split import jobs
+
+    assert cli.ACTIVE == jobs.ACTIVE
 
 
 @pytest.mark.parametrize("visible_at_read", [True, False])
@@ -323,15 +329,26 @@ def test_cli_busy_uses_one_snapshot_if_a_desktop_starts_during_the_check(visible
             if not visible_at_read:
                 instance.write_text('{"port": 32123}')
 
-    def probe(url, *, timeout):
-        probes.append((url, timeout))
-        return io.BytesIO(b'{"jobs":[{"status":"running"}]}')
+    class App:
+        def __init__(self, host, *, timeout):
+            probes.append((host, timeout))
+
+        def request(self, method, url):
+            probes.append((method, url))
+
+        def getresponse(self):
+            reply = io.BytesIO(b'{"jobs":[{"status":"running"}]}')
+            reply.status = 200
+            return reply
+
+        def close(self):
+            pass
 
     monkeypatch.setattr(Path, "read_text", read_at_start)
-    monkeypatch.setattr(urllib.request, "urlopen", probe)
+    monkeypatch.setattr(http.client, "HTTPConnection", App)
     assert cli._app_busy() is visible_at_read
     assert reads == [instance]
-    assert probes == ([("http://127.0.0.1:32123/api/state", 3)] if visible_at_read else [])
+    assert probes == ([("127.0.0.1:32123", 3), ("GET", "/api/state")] if visible_at_read else [])
 
 
 def test_minimized_window_asks_webview2_for_its_low_memory_target(monkeypatch):
