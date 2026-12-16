@@ -2,9 +2,6 @@
 // stream through media elements instead and nudge them back into line
 const BUFFER_LIMIT_STEM_MINUTES = 60;
 const DRIFT_TOLERANCE = 0.035;
-// a decoding lane holds its file, the decoder's packets and two float copies at once,
-// so only this many lanes fetch and decode together
-const DECODE_LANES = 2;
 
 const toGain = (db) => (db <= -60 ? 0 : 10 ** (db / 20));
 const MIN_LOOP = 0.25;
@@ -129,7 +126,7 @@ export class Mixer {
     // already reading a large stem. Cancel those reads together with queued fetches.
     const requests = this.mode === "buffer" ? new AbortController() : null;
     this.audioRequests = requests;
-    const lane = async ({ stem, url, cache = "default" }) => {
+    const loading = stems.map(async ({ stem, url, cache = "default" }) => {
       const channel = this.channels.get(stem);
       if (this.mode === "media") {
         const element = new Audio();
@@ -164,14 +161,7 @@ export class Mixer {
         channel.buffer = buffer;
       }
       if (generation === this.generation) onReady?.(stem);
-    };
-    // media lanes are elements that buffer on their own, so they all start at once
-    const width = this.mode === "buffer" ? Math.min(DECODE_LANES, stems.length) : stems.length;
-    let next = 0;
-    const take = async () => {
-      while (next < stems.length && generation === this.generation) await lane(stems[next++]);
-    };
-    const loading = Array.from({ length: width }, take);
+    });
     try {
       await Promise.all(loading);
     } catch (error) {

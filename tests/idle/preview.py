@@ -1,10 +1,9 @@
-"""Long preview decoding on a Windows desktop: renderer memory for each decode width.
+"""Long preview decoding on a Windows desktop: renderer memory and time to a playable preview.
 
-Each arm launches the app on a fresh profile with a 4 minute fixture, which the 6-stem
-task opens as 7 buffered lanes (about 593 MB of float samples at 44.1 kHz). The arm sets
-how many lanes fetch and decode together in a copy of the UI; "all" is the behaviour
-before the mixer had a limit. sample.ps1 prints each renderer's private bytes and their
-peak over the process's life. See .github/workflows/idle.yml.
+Launches the app on a fresh profile with a 4 minute fixture, which the 6-stem task opens
+as 7 buffered lanes (about 593 MB of float samples at 44.1 kHz), then reopens it three
+times. sample.ps1 prints each renderer's private bytes and their peak over the process's
+life. See .github/workflows/idle.yml.
 """
 
 import time
@@ -14,7 +13,6 @@ import measure
 
 from split.jobs import Supervisor
 
-LIMIT = "const DECODE_LANES = 2;"
 READY = (
     "!document.querySelector('#session').classList.contains('hidden') && "
     "document.querySelectorAll('#lanes .lane').length === 7 && "
@@ -24,24 +22,16 @@ READY = (
 
 @dataclass
 class Trial:
-    lanes: str
     seconds: int = 240
 
     def supervisor(self):
         return Supervisor(target=measure.offline_worker)
 
-    def patch_ui(self, ui):
-        mixer = ui / "mixer.js"
-        source = mixer.read_text(encoding="utf-8")
-        if source.count(LIMIT) != 1:
-            raise RuntimeError("The mixer no longer sets DECODE_LANES")
-        mixer.write_text(source.replace(LIMIT, f"const DECODE_LANES = {self.lanes};"), encoding="utf-8")
-
     def exercise(self, window, supervisor, tone, record):
         from split.desktop import _hand_off
 
         js = window.evaluate_js
-        label = "long-" + ("all" if self.lanes == "Infinity" else self.lanes)
+        label = "long"
 
         def expect(expression, timeout=90):
             measure.wait_for(lambda: js(expression), expression, timeout)
@@ -75,6 +65,4 @@ class Trial:
 
 
 if __name__ == "__main__":
-    # a fresh app, webview2 profile and renderer per arm, so each peak is its own
-    for lanes in ("Infinity", "2", "1"):
-        measure.main(Trial(lanes))
+    measure.main(Trial())
