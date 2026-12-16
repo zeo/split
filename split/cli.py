@@ -98,13 +98,17 @@ def _download(ids: list[str]) -> int:
 
 def _app_busy() -> bool:
     """True while the desktop app has a job queued or running, which would share the gpu with this run."""
+    try:
+        port = json.loads(paths.instance_file().read_text())["port"]
+    except (OSError, ValueError, KeyError):
+        return False
+
     import urllib.request
 
     from .jobs import ACTIVE
 
     try:
-        info = json.loads(paths.instance_file().read_text())
-        with urllib.request.urlopen(f"http://127.0.0.1:{info['port']}/api/state", timeout=3) as reply:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state", timeout=3) as reply:
             return any(job["status"] in ACTIVE for job in json.load(reply)["jobs"])
     except (OSError, ValueError, KeyError):
         return False

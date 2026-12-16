@@ -1,5 +1,6 @@
 import hashlib
 import http.server
+import io
 import json
 import subprocess
 import sys
@@ -253,3 +254,44 @@ def test_cli_waits_its_turn_while_the_app_is_separating(tmp_path, monkeypatch, c
     paths.instance_file().write_text(json.dumps({"port": 1, "token": "t"}))
     with pytest.raises(RuntimeError, match="ran"):
         cli.main(["separate", str(song)])
+
+
+@pytest.mark.parametrize("record", [None, "{"])
+def test_cli_without_valid_desktop_metadata_does_not_import_the_queue(record, monkeypatch):
+    instance = paths.instance_file()
+    if record is not None:
+        instance.parent.mkdir(parents=True, exist_ok=True)
+        instance.write_text(record)
+    monkeypatch.setitem(sys.modules, "split.jobs", None)
+    assert not cli._app_busy()
+
+
+@pytest.mark.parametrize("visible_at_read", [True, False])
+def test_cli_busy_uses_one_snapshot_if_a_desktop_starts_during_the_check(visible_at_read, monkeypatch):
+    instance = paths.instance_file()
+    instance.parent.mkdir(parents=True, exist_ok=True)
+    read = Path.read_text
+    reads = []
+    probes = []
+
+    def read_at_start(path, *args, **kwargs):
+        if path != instance:
+            return read(path, *args, **kwargs)
+        reads.append(path)
+        if visible_at_read:
+            instance.write_text('{"port": 32123}')
+        try:
+            return read(path, *args, **kwargs)
+        finally:
+            if not visible_at_read:
+                instance.write_text('{"port": 32123}')
+
+    def probe(url, *, timeout):
+        probes.append((url, timeout))
+        return io.BytesIO(b'{"jobs":[{"status":"running"}]}')
+
+    monkeypatch.setattr(Path, "read_text", read_at_start)
+    monkeypatch.setattr(urllib.request, "urlopen", probe)
+    assert cli._app_busy() is visible_at_read
+    assert reads == [instance]
+    assert probes == ([("http://127.0.0.1:32123/api/state", 3)] if visible_at_read else [])
