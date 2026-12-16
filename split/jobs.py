@@ -36,22 +36,40 @@ def _now() -> float:
     return time.time()
 
 
-def _compact_jobs(jobs: list[dict], previous: dict[str, tuple[str, int]]) -> list[dict | int]:
-    """Replace unchanged jobs with their positions in this stream's last snapshot."""
-    # Queued and terminal records are immutable within a status. Retry gets
-    # a new id. Running jobs can change between ticks, so always send them.
+def _compact_jobs(
+    jobs: list[dict], previous: dict[str, tuple[str, int]], base: int | None = None
+) -> list[dict | int] | dict:
+    """Use positions from the last snapshot, or patch stable queues on opted-in streams."""
+    # For long queues the order usually stays fixed for many snapshots.
+    # Fall back within this same pass on any replacement or reorder.
+    sparse = base is not None and len(jobs) == len(previous) >= 32
+    changes = []
     rows = []
     for index, job in enumerate(jobs):
         key = job["id"]
         status = job["status"]
         prior = previous.get(key)
         if prior and prior[0] == status and (status == "queued" or status in FINISHED):
-            rows.append(prior[1])
             if prior[1] == index:
+                if not sparse:
+                    rows.append(prior[1])
                 continue
+            row = prior[1]
         else:
-            rows.append(job.copy())
+            row = job.copy()
+        # Fall back for bulk transitions too: indexing every changed row can cost more.
+        if sparse and prior and prior[1] == index and len(changes) < len(jobs) // 8:
+            changes.append((index, row))
+        else:
+            if sparse:
+                sparse = False
+                rows = list(range(index))
+                for slot, updated in changes:
+                    rows[slot] = updated
+            rows.append(row)
         previous[key] = (status, index)
+    if sparse:
+        return {"base": base, "changes": changes}
     # Records have distinct IDs. Every current ID was just visited, so
     # only deletions need a sweep to keep this connection's map bounded.
     if len(previous) > 2 * len(jobs):
@@ -461,11 +479,13 @@ class Jobs:
         with self.lock:
             return self.supervisor.device, self.supervisor.fatal
 
-    def snapshot(self, previous: dict[str, tuple[str, int]] | None = None) -> dict:
+    def snapshot(
+        self, previous: dict[str, tuple[str, int]] | None = None, *, base: int | None = None
+    ) -> dict:
         with self.lock:
             return {
                 "version": self.version,
-                "jobs": self.list() if previous is None else _compact_jobs(self._ordered(), previous),
+                "jobs": self.list() if previous is None else _compact_jobs(self._ordered(), previous, base),
                 "downloads": dict(self.downloads),
                 "device": self.supervisor.device,
                 "fatal": self.supervisor.fatal,

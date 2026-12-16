@@ -381,8 +381,9 @@ def create_app(
     def store() -> Jobs:
         return holder["jobs"]
 
-    def snapshot(previous: dict | None = None) -> dict:
-        return store().snapshot(previous) | {"update": holder["updates"].snapshot()}
+    def snapshot(previous: dict | None = None, base: int | None = None) -> dict:
+        queue = store().snapshot(previous, base=base) if base is not None else store().snapshot(previous)
+        return queue | {"update": holder["updates"].snapshot()}
 
     def guard(request: Request) -> None:
         # a custom header forces a cors preflight, which this server never approves
@@ -452,21 +453,28 @@ def create_app(
 
     @route("GET", "/api/events")
     async def events(
-        request: Request, compact: bool = False, compact_offers: bool = False, compact_progress: bool = False
+        request: Request,
+        compact: bool = False,
+        compact_offers: bool = False,
+        compact_progress: bool = False,
+        compact_slots: bool = False,
     ) -> StreamingResponse:
         async def stream():
             # Omit repeated JSON whitespace without building a new encoder on every tick.
             encode = json.JSONEncoder(separators=(",", ":")).encode
             # Each connection starts with a self-contained snapshot, including reconnects.
             previous = {} if compact else None
+            base = None
             offered = None
             previous_label = None
 
             def frame() -> str:
                 # A desktop folder drop can carry hundreds of paths. Remember
                 # only its sequence number while the stream waits for more work.
-                nonlocal offered
-                state = snapshot(previous)
+                nonlocal offered, base
+                state = snapshot(previous, base)
+                if compact and compact_slots:
+                    base = state["version"]
                 if compact_offers:
                     seq = state["opened"]["seq"]
                     if seq == offered:

@@ -52,7 +52,7 @@ test("stream references follow the previous order and never cross reconnects", (
   const sources = [], snapshots = [], progress = [];
   globalThis.EventSource = class {
     constructor(url) {
-      assert.equal(url, "/api/events?compact=true&compact_offers=true&compact_progress=true");
+      assert.equal(url, "/api/events?compact=true&compact_offers=true&compact_progress=true&compact_slots=true");
       sources.push(this);
     }
     close() { this.closed = true; }
@@ -90,6 +90,61 @@ test("stream references follow the previous order and never cross reconnects", (
   sources[2].onmessage({ data: "{" });
   assert.ok(sources[2].closed);
   assert.equal(snapshots.length, 4);
+});
+
+test("sparse updates validate the previous version and each slot before replacing a row", (t) => {
+  const sources = [], rendered = [];
+  globalThis.EventSource = class {
+    constructor() { sources.push(this); }
+    close() { this.closed = true; }
+    addEventListener() {}
+    send(version, jobs, opened = { seq: 0, paths: [], error: null }) {
+      this.onmessage({ data: JSON.stringify({ version, jobs, opened }) });
+    }
+  };
+  t.after(() => { delete globalThis.EventSource; });
+  const timer = t.mock.method(globalThis, "setTimeout", () => {});
+  subscribe(({ jobs }) => rendered.push(jobs), () => {});
+  const rows = Array.from({ length: 40 }, (_, i) => ({ id: String(i), status: "queued" }));
+  const running = { id: "3", status: "running" };
+  const first = sources[0];
+  first.send(10, rows);
+  first.send(12, { base: 10, changes: [[3, running]] });
+  assert.equal(rendered[0][3].status, "queued");
+  assert.deepEqual(rendered[1][3], running);
+  assert.equal(rendered[0][4], rendered[1][4]);
+  for (const patch of [
+    { base: 10, changes: [] },
+    { base: 12, changes: [[2, running]] },
+    { base: 12, changes: [[3, running], [3, running]] },
+    { base: 12, changes: [[3, running], [4, { id: "wrong" }]] },
+    { base: 12, changes: [[4, rows[4]], [3, running]] },
+    { base: 12, changes: [[40, running]] },
+  ]) {
+    const source = sources.at(-1), count = rendered.length;
+    const before = structuredClone(rendered.at(-1));
+    source.send(13, patch);
+    assert.ok(source.closed);
+    assert.equal(rendered.length, count);
+    assert.deepEqual(rendered.at(-1), before);
+    timer.mock.calls.at(-1).arguments[0]();
+    sources.at(-1).send(12, rows);
+    source.send(14, rows);
+    assert.equal(rendered.length, count + 1);
+  }
+  // A valid patch paired with an unknown offer must not reach the UI either.
+  const count = rendered.length;
+  sources.at(-1).send(13, { base: 12, changes: [[3, running]] }, 7);
+  assert.ok(sources.at(-1).closed);
+  assert.equal(rendered.length, count);
+  assert.deepEqual(rendered.at(-1), rows);
+  timer.mock.calls.at(-1).arguments[0]();
+  sources.at(-1).send(12, rows);
+  sources.at(-1).send(11, { base: 12, changes: [] });
+  assert.ok(sources.at(-1).closed);
+  timer.mock.calls.at(-1).arguments[0]();
+  sources.at(-1).send(13, { base: 12, changes: [] });
+  assert.ok(sources.at(-1).closed);
 });
 
 test("offer references never replay a stale drop or cross a reconnect", (t) => {

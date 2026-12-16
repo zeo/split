@@ -91,6 +91,53 @@ def test_only_opted_in_streams_reuse_unchanged_rows(client, tmp_path):
     asyncio.run(exercise())
 
 
+def test_sparse_events_only_patch_the_same_queue_on_the_same_stream(make_jobs, monkeypatch):
+    jobs = make_jobs()
+    monkeypatch.setattr(jobs, "start", lambda: None)
+    rows = [{"id": str(i), "created": -i, "status": "queued"} for i in range(40)]
+    jobs.records = {row["id"]: row for row in rows}
+    request = AsyncMock()
+    request.is_disconnected.return_value = False
+
+    async def read(stream):
+        return json.loads((await anext(stream)).removeprefix("data: "))
+
+    async def exercise(events):
+        async def open_stream(**options):
+            return (await events(request, **options)).body_iterator
+
+        options = {"compact": True, "compact_slots": True}
+        old = await open_stream(compact=True)
+        new = await open_stream(**options)
+        async with aclosing(old), aclosing(new):
+            first = await read(new)
+            assert first == await read(old)
+            assert first["jobs"] == rows
+            rows[3]["status"] = "running"
+            jobs.touch()
+            current = await read(old)
+            assert current["jobs"][3] == rows[3]
+            assert current["jobs"][4] == 4
+            patch = {"base": first["version"], "changes": [[3, rows[3]]]}
+            assert await read(new) == current | {"jobs": patch}
+            async with aclosing(await open_stream(**options)) as fresh:
+                assert (await read(fresh))["jobs"] == rows
+
+            # Fall back after a partial patch. Do not lose the running row.
+            jobs.records.pop("38")
+            jobs.records["other"] = rows[38] | {"id": "other"}
+            jobs.touch()
+            assert await read(new) == await read(old)
+            for row in jobs.records.values():
+                row["status"] = "cancelled"
+            jobs.touch()
+            assert await read(new) == await read(old)
+
+    with TestClient(create_app(jobs=jobs, token=TOKEN), base_url="http://127.0.0.1") as client:
+        events = next(route.endpoint for route in client.app.routes if route.path == "/api/events")
+        asyncio.run(exercise(events))
+
+
 def test_compact_jobs_follow_reordering_transitions_and_removal():
     previous = {}
     queued = {"id": "a", "status": "queued"}

@@ -82,10 +82,11 @@ export function takeOffer(state, seq) {
 // and lighter progress events with the running numbers in between
 export function subscribe(onSnapshot, onProgress) {
   const open = () => {
-    const source = new EventSource("/api/events?compact=true&compact_offers=true&compact_progress=true");
+    const source = new EventSource("/api/events?compact=true&compact_offers=true&compact_progress=true&compact_slots=true");
     // Each stream starts fresh. Integers refer to unchanged rows in the
     // preceding snapshot, even after additions, removals or reordering.
     let previous = [];
+    let version = null;
     let offer = null;
     const reconnect = () => {
       if (!previous) return;
@@ -102,12 +103,30 @@ export function subscribe(onSnapshot, onProgress) {
       } catch {
         return reconnect();
       }
-      const jobs = snapshot?.jobs;
-      if (!Array.isArray(jobs)) return reconnect();
-      for (let i = 0; i < jobs.length; i++) {
-        if (typeof jobs[i] === "number") jobs[i] = previous[jobs[i]];
-        if (!jobs[i]?.id) return reconnect();
+      let jobs = snapshot?.jobs;
+      if (Array.isArray(jobs)) {
+        for (let i = 0; i < jobs.length; i++) {
+          if (typeof jobs[i] === "number") jobs[i] = previous[jobs[i]];
+          if (!jobs[i]?.id) return reconnect();
+        }
+      } else {
+        // A patch only refers to this stream's last snapshot. Never mutate
+        // that array or let an invalid row reach the mounted queue.
+        const changes = jobs?.changes;
+        if (!Number.isSafeInteger(version) || jobs?.base !== version || !Array.isArray(changes)) return reconnect();
+        if (!Number.isSafeInteger(snapshot.version) || snapshot.version < version) return reconnect();
+        jobs = previous.slice();
+        let last = -1;
+        for (const change of changes) {
+          if (!Array.isArray(change) || change.length !== 2) return reconnect();
+          const [i, row] = change;
+          if (!Number.isSafeInteger(i) || i <= last || !row?.id || previous[i]?.id !== row.id) return reconnect();
+          jobs[i] = row;
+          last = i;
+        }
+        snapshot.jobs = jobs;
       }
+      version = snapshot.version;
       // A sequence number refers to the last complete desktop offer on
       // this connection. Never reuse paths from a different launch or stream.
       const opened = snapshot.opened;
