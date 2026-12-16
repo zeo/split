@@ -142,6 +142,31 @@ def _follow_cursor(hwnd: int, edge: str, minimum: tuple[int, int]) -> None:
         time.sleep(1 / 120)
 
 
+def _lighten_when_minimized(form, view) -> None:
+    # the form's own Resize runs on the ui thread in order, unlike pywebview's threaded
+    # minimized and restored events; webview2 does not go back to normal by itself
+    from Microsoft.Web.WebView2.Core import CoreWebView2MemoryUsageTargetLevel as Level
+    from System import NotImplementedException
+    from System.Windows.Forms import FormWindowState
+
+    low = False
+
+    def resize(*_) -> None:
+        nonlocal low
+        minimized = form.WindowState == FormWindowState.Minimized
+        core = view.CoreWebView2
+        if minimized == low or core is None:
+            return
+        try:
+            core.MemoryUsageTargetLevel = Level.Low if minimized else Level.Normal
+        except NotImplementedException:
+            # runtimes without ICoreWebView2_19 keep their usual footprint
+            return
+        low = minimized
+
+    form.Resize += resize
+
+
 def _on_ui(form, action) -> None:
     from System import Action
 
@@ -234,6 +259,7 @@ class Bridge:
             _round_corners(self._hwnd)
             _on_ui(form, fit_maximize)
             form.LocationChanged += lambda *_: fit_maximize()
+            _lighten_when_minimized(form, form.browser.webview)
 
         def loaded() -> None:
             if not pending:

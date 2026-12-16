@@ -332,3 +332,57 @@ def test_cli_busy_uses_one_snapshot_if_a_desktop_starts_during_the_check(visible
     assert cli._app_busy() is visible_at_read
     assert reads == [instance]
     assert probes == ([("http://127.0.0.1:32123/api/state", 3)] if visible_at_read else [])
+
+
+def test_minimized_window_asks_webview2_for_its_low_memory_target(monkeypatch):
+    from types import SimpleNamespace
+
+    class NotImplementedException(Exception):
+        pass
+
+    level = SimpleNamespace(Low="low", Normal="normal")
+    stubs = {
+        "Microsoft": {},
+        "Microsoft.Web": {},
+        "Microsoft.Web.WebView2": {},
+        "Microsoft.Web.WebView2.Core": {"CoreWebView2MemoryUsageTargetLevel": level},
+        "System": {"NotImplementedException": NotImplementedException},
+        "System.Windows": {},
+        "System.Windows.Forms": {"FormWindowState": SimpleNamespace(Minimized="minimized")},
+    }
+    for name, attributes in stubs.items():
+        monkeypatch.setitem(sys.modules, name, SimpleNamespace(**attributes))
+
+    class Event(list):
+        def __iadd__(self, handler):
+            self.append(handler)
+            return self
+
+    class Core:
+        def __init__(self, supported=True):
+            self.supported, self.levels = supported, []
+
+        def __setattr__(self, name, value):
+            if name != "MemoryUsageTargetLevel":
+                return super().__setattr__(name, value)
+            if not self.supported:
+                raise NotImplementedException
+            self.levels.append(value)
+
+    form, view = SimpleNamespace(Resize=Event(), WindowState="normal"), SimpleNamespace(CoreWebView2=None)
+
+    def to(state):
+        form.WindowState = state
+        for handler in form.Resize:
+            handler(form, None)
+
+    desktop._lighten_when_minimized(form, view)
+    # the webview is not ready yet: nothing to set
+    to("minimized")
+    view.CoreWebView2 = core = Core()
+    for state in ("normal", "minimized", "minimized", "maximized", "normal", "minimized", "normal"):
+        to(state)
+    assert core.levels == ["low", "normal", "low", "normal"]
+    view.CoreWebView2 = Core(supported=False)
+    to("minimized")
+    to("normal")
