@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from split import catalog, cli, media, paths, weights
+from split import catalog, cli, desktop, media, paths, weights
 
 REAL_URLOPEN = urllib.request.urlopen
 
@@ -254,6 +254,43 @@ def test_cli_waits_its_turn_while_the_app_is_separating(tmp_path, monkeypatch, c
     paths.instance_file().write_text(json.dumps({"port": 1, "token": "t"}))
     with pytest.raises(RuntimeError, match="ran"):
         cli.main(["separate", str(song)])
+
+
+def test_hand_off_goes_straight_to_the_open_app_whatever_the_proxy(tmp_path, monkeypatch):
+    received = []
+
+    class App(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            received.append((self.path, self.headers["x-split-token"], body))
+            self.send_response(200 if self.headers["x-split-token"] == "t" else 403)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    # nothing listens on the discard port, so a request sent through the proxy would fail
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    song = str(tmp_path / "a.wav")
+    instance = paths.instance_file()
+    instance.parent.mkdir(parents=True, exist_ok=True)
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), App) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        record = {"pid": 1, "port": server.server_address[1], "token": "t"}
+        instance.write_text(json.dumps(record))
+        assert desktop._hand_off([song])
+        instance.write_text(json.dumps(record | {"token": "stale"}))
+        assert not desktop._hand_off([])
+        server.shutdown()
+    assert received == [("/api/focus", "t", {"paths": [song]}), ("/api/focus", "stale", {"paths": []})]
+    instance.write_text(json.dumps(record))
+    assert not desktop._hand_off([song])
+    instance.write_text(json.dumps(record | {"port": None}))
+    assert not desktop._hand_off([song])
+    instance.unlink()
+    assert not desktop._hand_off([song])
 
 
 @pytest.mark.parametrize("record", [None, "{"])

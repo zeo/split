@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import multiprocessing
 import os
@@ -9,7 +10,6 @@ import socket
 import sys
 import threading
 import time
-import urllib.request
 from pathlib import Path
 
 from . import __version__, paths
@@ -25,14 +25,19 @@ def _hand_off(files: list[str]) -> bool:
     """Ask an already running Split to come forward and take these files. True if it answered."""
     try:
         info = json.loads(paths.instance_file().read_text())
-        request = urllib.request.Request(
-            f"http://127.0.0.1:{info['port']}/api/focus",
-            data=json.dumps({"paths": files}).encode(),
-            headers={"content-type": "application/json", "x-split-token": info["token"]},
-        )
-        with urllib.request.urlopen(request, timeout=3):
-            return True
-    except (OSError, ValueError, KeyError):
+        # straight to loopback: urllib would send the token through a system or environment proxy
+        app = http.client.HTTPConnection(f"127.0.0.1:{info['port']}", timeout=3)
+        try:
+            app.request(
+                "POST",
+                "/api/focus",
+                json.dumps({"paths": files}).encode(),
+                {"content-type": "application/json", "x-split-token": info["token"]},
+            )
+            return 200 <= app.getresponse().status < 300
+        finally:
+            app.close()
+    except (OSError, ValueError, KeyError, http.client.HTTPException):
         return False
 
 
