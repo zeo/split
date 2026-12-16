@@ -389,38 +389,45 @@ test("failing to cancel an abandoned body does not fail the new session", async 
 });
 
 test("failed previews release decoded audio and ignore still loading lanes", async (t) => {
-  const fail = Promise.withResolvers();
-  const header = Promise.withResolvers();
-  const body = Promise.withResolvers();
-  const decode = Promise.withResolvers();
-  const ready = [];
-  let cancelled = 0;
-  t.mock.method(globalThis, "fetch", async (url) => {
-    if (url === "bad") return fail.promise;
-    if (url === "queued") return header.promise;
-    return { ok: true, arrayBuffer: async () => url === "reading" ? body.promise : url };
-  });
-  const calls = [];
-  t.mock.method(mixer.context, "decodeAudioData", async (url) => {
-    calls.push(url);
-    if (url === "decoding") await decode.promise;
-    return { duration: 30 };
-  });
-  const stems = ["first", "bad", "queued", "reading", "decoding"];
-  const loading = mixer.load(stems.map((stem) => ({ stem, url: stem })), 30, (stem) => ready.push(stem));
-  await settle();
-  assert.equal(mixer.channels.get("first").buffer.duration, 30);
-  fail.resolve({ ok: false, status: 404 });
-  await assert.rejects(loading, /bad track answered 404/);
-  assert.equal(mixer.channels.get("first").buffer, null);
-  header.resolve({ ok: true, body: { cancel() { cancelled++; } } });
-  body.resolve("reading");
-  decode.resolve();
-  await settle();
-  assert.deepEqual(calls, ["first", "decoding"]);
-  assert.deepEqual(ready, ["first"]);
-  assert.equal(cancelled, 1);
-  for (const channel of mixer.channels.values()) assert.equal(channel.buffer, null);
+  // the sibling decoding beside the failure is waiting for headers, a body or its decode
+  for (const late of ["queued", "reading", "decoding"]) {
+    const fail = Promise.withResolvers();
+    const header = Promise.withResolvers();
+    const body = Promise.withResolvers();
+    const decode = Promise.withResolvers();
+    const ready = [];
+    const fetched = [];
+    const calls = [];
+    let cancelled = 0;
+    t.mock.method(globalThis, "fetch", async (url) => {
+      fetched.push(url);
+      if (url === "bad") return fail.promise;
+      if (url === "queued") return header.promise;
+      return { ok: true, arrayBuffer: async () => url === "reading" ? body.promise : url };
+    });
+    t.mock.method(mixer.context, "decodeAudioData", async (url) => {
+      calls.push(url);
+      if (url === "decoding") await decode.promise;
+      return { duration: 30 };
+    });
+    const stems = ["first", "bad", late, "unstarted"];
+    const loading = mixer.load(stems.map((stem) => ({ stem, url: stem })), 30, (stem) => ready.push(stem));
+    await settle();
+    assert.equal(mixer.channels.get("first").buffer.duration, 30);
+    fail.resolve({ ok: false, status: 404 });
+    await assert.rejects(loading, /bad track answered 404/);
+    assert.equal(mixer.channels.get("first").buffer, null);
+    header.resolve({ ok: true, body: { cancel() { cancelled++; } } });
+    body.resolve("reading");
+    decode.resolve();
+    await settle();
+    assert.deepEqual(fetched, ["first", "bad", late]);
+    assert.deepEqual(calls, late === "decoding" ? ["first", "decoding"] : ["first"]);
+    assert.deepEqual(ready, ["first"]);
+    assert.equal(cancelled, late === "queued" ? 1 : 0);
+    for (const channel of mixer.channels.values()) assert.equal(channel.buffer, null);
+    t.mock.restoreAll();
+  }
   mixer.set("first", { mute: true });
   assert.equal(gainOf("first"), 0);
 });
@@ -440,29 +447,71 @@ test("a stale decode error cannot release a replacement preview", async (t) => {
 });
 
 test("the first preview error returns before stale siblings settle, and a retry survives them", async (t) => {
-  const first = Promise.withResolvers();
-  const late = Promise.withResolvers();
-  const queued = Promise.withResolvers();
-  const ready = [];
-  let cancelled = 0;
+  // the sibling decoding beside the failure is still reading its body or waiting for headers
+  for (const sibling of ["late", "queued"]) {
+    const first = Promise.withResolvers();
+    const late = Promise.withResolvers();
+    const queued = Promise.withResolvers();
+    const ready = [];
+    const fetched = [];
+    let cancelled = 0;
+    t.mock.method(globalThis, "fetch", async (url) => {
+      fetched.push(url);
+      if (url === "queued") return queued.promise;
+      return { ok: true, arrayBuffer: async () => url === "late" ? late.promise : url };
+    });
+    t.mock.method(mixer.context, "decodeAudioData", async (url) => url === "bad" ? first.promise : { duration: 10 });
+    const stems = ["bad", sibling, "unstarted"].map((stem) => ({ stem, url: stem }));
+    const load = mixer.load(stems, 20, (stem) => ready.push(stem));
+    await settle();
+    const failure = new DOMException("broken first track", "AbortError");
+    first.reject(failure);
+    await assert.rejects(load, (error) => error === failure);
+    assert.equal(await mixer.load([{ stem: "bad", url: "retry" }], 10, (stem) => ready.push(stem)), true);
+    if (sibling === "late") late.reject(new Error("delayed body failure"));
+    else queued.resolve({ ok: true, body: { cancel() { cancelled++; throw new Error("already closed"); } } });
+    await settle();
+    assert.deepEqual(fetched, ["bad", sibling, "retry"]);
+    assert.equal(cancelled, sibling === "queued" ? 1 : 0);
+    assert.deepEqual(ready, ["bad"]);
+    assert.equal(mixer.channels.get("bad").buffer.duration, 10);
+    ready.length = 0;
+    t.mock.restoreAll();
+  }
+});
+
+test("buffered lanes fetch and decode two at a time, in lane order", async (t) => {
+  const decodes = new Map();
+  const fetched = [];
+  let busy = 0;
+  let most = 0;
   t.mock.method(globalThis, "fetch", async (url) => {
-    if (url === "queued") return queued.promise;
-    return { ok: true, arrayBuffer: async () => url === "late" ? late.promise : url };
+    fetched.push(url);
+    most = Math.max(most, ++busy);
+    return { ok: true, arrayBuffer: async () => url };
   });
-  t.mock.method(mixer.context, "decodeAudioData", async (url) => url === "bad" ? first.promise : { duration: 10 });
-  const stems = ["bad", "late", "queued"].map((stem) => ({ stem, url: stem }));
-  const load = mixer.load(stems, 20, (stem) => ready.push(stem));
+  t.mock.method(mixer.context, "decodeAudioData", async (url) => {
+    const decoded = Promise.withResolvers();
+    decodes.set(url, decoded);
+    await decoded.promise;
+    busy--;
+    return { duration: 30 };
+  });
+  const stems = ["original", "vocals", "drums", "bass", "other"];
+  const loading = mixer.load(stems.map((stem) => ({ stem, url: stem })), 30);
   await settle();
-  const failure = new DOMException("broken first track", "AbortError");
-  first.reject(failure);
-  await assert.rejects(load, (error) => error === failure);
-  assert.equal(await mixer.load([{ stem: "bad", url: "retry" }], 10, (stem) => ready.push(stem)), true);
-  late.reject(new Error("delayed body failure"));
-  queued.resolve({ ok: true, body: { cancel() { cancelled++; throw new Error("already closed"); } } });
+  assert.deepEqual(fetched, ["original", "vocals"]);
+  decodes.get("vocals").resolve();
   await settle();
-  assert.equal(cancelled, 1);
-  assert.deepEqual(ready, ["bad"]);
-  assert.equal(mixer.channels.get("bad").buffer.duration, 10);
+  assert.deepEqual(fetched, ["original", "vocals", "drums"]);
+  for (const stem of stems) {
+    decodes.get(stem).resolve();
+    await settle();
+  }
+  assert.equal(await loading, true);
+  assert.deepEqual(fetched, stems);
+  assert.equal(most, 2);
+  for (const stem of stems) assert.equal(mixer.channels.get(stem).buffer.duration, 30);
 });
 
 test("long previews still stream through media elements without fetching buffers", async (t) => {

@@ -137,18 +137,20 @@ def desktop_run(pipe, home, trial=None):
     from split import desktop, paths, server
     from split.jobs import Jobs, Supervisor
 
-    if trial is None:
+    patch_ui = getattr(trial, "patch_ui", None)
+    if trial is None or patch_ui:
         # Serve an instrumented copy without editing the checkout or shipping UI.
         ui = shutil.copytree(paths.web_dir(), home / "ui")
-        probe = (HERE / "lifecycle.js").read_text(encoding="utf-8")
-        with (ui / "app.js").open("a", encoding="utf-8") as script:
-            script.write(f"\n{probe}\n")
+        if patch_ui:
+            patch_ui(ui)
+        else:
+            probe = (HERE / "lifecycle.js").read_text(encoding="utf-8")
+            with (ui / "app.js").open("a", encoding="utf-8") as script:
+                script.write(f"\n{probe}\n")
         paths.web_dir = lambda: ui
     tone = home / "fixture.wav"
-    subprocess.run(
-        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=110:duration=5", "-ac", "2", tone],
-        check=True,
-    )
+    sine = f"sine=frequency=110:duration={getattr(trial, 'seconds', 5)}"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", sine, "-ac", "2", tone], check=True)
     supervisor = trial.supervisor() if trial else Supervisor(target=offline_worker)
     jobs = Jobs(supervisor=supervisor)
     jobs.prefetch = lambda *_: None

@@ -15,7 +15,7 @@ concurrency:
 jobs:
   measure:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -40,3 +40,6 @@ jobs:
       - name: Check source desktop idle memory and repeated preview disposal
         timeout-minutes: 12
         run: .\.venv\Scripts\python.exe tests\idle\measure.py
+      - name: Compare long preview decoding widths
+        timeout-minutes: 12
+        run: .\.venv\Scripts\python.exe tests\idle\preview.py

@@ -38,6 +38,8 @@ foreach ($sample in $report.samples) {
     # The eager worker can retire inside the 120s window: keep the actual
     # per-snapshot membership, rather than filtering out the transition.
     if ($EpochMs -and $Offset -eq 120 -and $Phase.StartsWith('eager-')) { continue }
+    # long previews are sampled while the job's worker counts down to retirement
+    if ($Phase.StartsWith('long-')) { continue }
     # Only a preview's job starts the worker; launch knows the device without it.
     $warm = ($Phase -eq 'preview') -or ($EpochMs -and $Offset -lt 120 -and $Phase.StartsWith('eager-'))
     if ($warm -ne ($workers.Count -gt 0)) {
@@ -47,4 +49,12 @@ foreach ($sample in $report.samples) {
 if ($EpochMs) { Write-Output ("{0} snapshot bounds in ms: {1}" -f $Phase, ($observed -join ',')) }
 Write-Output ("{0}: private working set {1:N2} MiB; private bytes {2:N2} MiB" -f
     $Phase, ($report.summary.total.privateWorkingSet.median / 1MB), ($report.summary.total.privateBytes.median / 1MB))
+# PageFileUsage is the commit charge (private bytes) in KiB, and its peak spans the process's life
+$members = @($report.samples[-1].members | ForEach-Object { $_.id })
+Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" |
+    Where-Object { $members -contains $_.ProcessId -and $_.CommandLine -like '*--type=renderer*' } |
+    ForEach-Object {
+        Write-Output ("{0}: renderer {1} private bytes {2:N1} MiB, peak {3:N1} MiB" -f
+            $Phase, $_.ProcessId, ($_.PageFileUsage / 1KB), ($_.PeakPageFileUsage / 1KB))
+    }
 $report | ConvertTo-Json -Depth 9 -Compress
