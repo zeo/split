@@ -127,16 +127,19 @@ export class Mixer {
     const requests = this.mode === "buffer" ? new AbortController() : null;
     this.audioRequests = requests;
     const loading = stems.map(async ({ stem, url, cache = "default" }) => {
+      // A synchronous media onReady callback can already have opened another song.
+      if (generation !== this.generation) return;
       const channel = this.channels.get(stem);
       if (this.mode === "media") {
         const element = new Audio();
+        // Keep ownership even if connecting the graph fails after setting the URL.
+        channel.element = element;
         // Keep only a small head start on crowded sessions until the user
         // picks a position or plays. Short ranges let every lane get a turn.
         const crowded = stems.length >= 5;
         element.preload = crowded ? "metadata" : "auto";
         element.src = crowded ? `${url}?preview=true` : url;
         context.createMediaElementSource(element).connect(channel.gain);
-        channel.element = element;
       } else {
         const response = await fetch(url, { signal: requests.signal, cache });
         if (!response.ok) throw new Error(`the ${stem} track answered ${response.status}`);
@@ -167,15 +170,11 @@ export class Mixer {
     } catch (error) {
       if (requests?.signal.aborted && error?.name === "AbortError") return false;
       // A partial preview cannot play. Keep the faders usable, but release
-      // decoded audio and prevent late siblings from filling it back in.
-      if (generation === this.generation && this.mode === "buffer") {
+      // streams and decoded audio before late siblings can fill them back in.
+      if (generation === this.generation) {
         this.generation++;
-        requests.abort();
-        this.starting = null;
-        for (const channel of this.channels.values()) {
-          if (channel.buffer && !this.samplesUsed) discardSamples(channel.buffer);
-          channel.buffer = null;
-        }
+        requests?.abort();
+        this.releaseTracks();
         this.idleAfterSilence();
       }
       throw error;
@@ -411,6 +410,18 @@ export class Mixer {
     return Math.max(0, Math.min(1, (20 * Math.log10(rms + 1e-9) + 54) / 54));
   }
 
+  releaseTracks() {
+    this.halt();
+    for (const channel of this.channels.values()) {
+      if (channel.buffer && !this.samplesUsed) discardSamples(channel.buffer);
+      channel.buffer = null;
+      if (channel.element) {
+        channel.element.src = "";
+        channel.element = null;
+      }
+    }
+  }
+
   dispose() {
     this.generation++;
     this.audioRequests?.abort();
@@ -419,13 +430,10 @@ export class Mixer {
     this.idleTimer = null;
     this.pauseGrace = false;
     this.suspending = null;
-    this.halt();
+    this.releaseTracks();
     for (const channel of this.channels.values()) {
-      if (channel.buffer && !this.samplesUsed) discardSamples(channel.buffer);
-      channel.buffer = null;
       channel.gain.disconnect();
       channel.analyser.disconnect();
-      if (channel.element) channel.element.src = "";
     }
     this.channels.clear();
     this.samplesUsed = false;

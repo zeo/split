@@ -508,6 +508,66 @@ test("long previews still stream through media elements without fetching buffers
   }
 });
 
+function streamingPreview(t) {
+  const elements = [];
+  const previous = globalThis.Audio;
+  globalThis.Audio = class {
+    constructor() { elements.push(this); }
+    play() { this.running = true; }
+    pause() { this.running = false; }
+  };
+  t.after(() => {
+    if (previous === undefined) delete globalThis.Audio;
+    else globalThis.Audio = previous;
+  });
+  const stems = ["original", "vocals", "drums", "bass", "guitar", "piano", "other"];
+  const open = (id, onReady) => mixer.load(stems.map((stem) => ({ stem, url: id + "/" + stem })), 600, onReady);
+  return { elements, open };
+}
+
+test("a failed media connection releases every URL including its own and idles the silent graph", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { elements, open } = streamingPreview(t);
+  const ctx = mixer.context;
+  ctx.state = "running";
+  ctx.suspend = t.mock.fn();
+  const failure = new DOMException("could not connect", "InvalidStateError");
+  ctx.createMediaElementSource = (element) => {
+    if (element === elements[3]) throw failure;
+    return new FakeNode();
+  };
+  await assert.rejects(open("old"), (error) => error === failure);
+  assert.equal(elements.length, 7);
+  assert.ok(elements.every((el) => !el.running && el.src === ""));
+  assert.ok([...mixer.channels.values()].every((c) => c.element === null));
+  mixer.set("vocals", { mute: true });
+  assert.equal(gainOf("vocals"), 0);
+  t.mock.timers.tick(10000);
+  assert.equal(ctx.suspend.mock.callCount(), 1);
+  assert.ok(await open("retry"));
+  assert.ok(await mixer.play());
+  assert.ok(elements.slice(7).every((el) => el.running && el.src.startsWith("retry/")));
+  mixer.dispose();
+});
+
+test("a replacement during media setup owns every lane even if the old callback throws", async (t) => {
+  const { elements, open } = streamingPreview(t);
+  mixer.context.createMediaElementSource = () => new FakeNode();
+  let next;
+  const old = open("old", () => {
+    next = open("new");
+    throw new Error("old preview failed");
+  });
+  await assert.rejects(old, /old preview failed/);
+  assert.ok(await next);
+  assert.equal(elements[0].src, "");
+  assert.equal(elements.length, 8);
+  assert.ok(await mixer.play());
+  assert.ok(elements.slice(1).every((el) => el.running && el.src.startsWith("new/")));
+  mixer.dispose();
+  assert.ok(elements.every((el) => !el.running && el.src === ""));
+});
+
 function streamTracks(player) {
   player.mode = "media";
   return [...player.channels.values()].map((channel) => {
