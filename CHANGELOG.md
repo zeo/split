@@ -2,7 +2,7 @@
 
 dates are release-tag dates.
 
-## [unreleased]
+## [0.5.0] - 2026-12-17
 
 ### features
 - the installed app now carries `split-cli.exe` beside `split.exe`, the same commands as `split` from source; `separate` will not start while the app has songs queued or running
