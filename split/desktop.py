@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import http.client
 import json
 import multiprocessing
@@ -157,6 +158,25 @@ def _trim_working_set() -> None:
     kernel32.SetProcessWorkingSetSize.argtypes = (wintypes.HANDLE, ctypes.c_size_t, ctypes.c_size_t)
     everything = ctypes.c_size_t(-1)
     kernel32.SetProcessWorkingSetSize(kernel32.GetCurrentProcess(), everything, everything)
+
+
+# no new request for this long: the window is open but unused
+QUIET_SECONDS = 30.0
+
+
+def _trim_when_quiet(app, trim=_trim_working_set, delay: float = QUIET_SECONDS):
+    """Wrap the asgi app to trim the working set once after each `delay` seconds without a request."""
+    pending = None
+
+    async def quiet(scope, receive, send):
+        nonlocal pending
+        if scope["type"] == "http":
+            if pending is not None:
+                pending.cancel()
+            pending = asyncio.get_running_loop().call_later(delay, trim)
+        await app(scope, receive, send)
+
+    return quiet
 
 
 def _lighten_when_minimized(form, view, trim=_trim_working_set) -> None:
@@ -327,7 +347,8 @@ def main(argv: list[str] | None = None) -> int:
     port = _free_port()
     app = create_app()
     startup_complete = threading.Event()
-    server = http_server(app, port=port, startup_complete=startup_complete)
+    served = _trim_when_quiet(app) if sys.platform == "win32" else app
+    server = http_server(served, port=port, startup_complete=startup_complete)
 
     def serve() -> None:
         try:

@@ -459,3 +459,46 @@ def test_app_page_trims_the_working_set_once_after_launch_settles(monkeypatch):
     assert not trims
     timers[0].action()
     assert trims == [True]
+
+
+def test_each_quiet_spell_after_a_request_trims_the_working_set_once(monkeypatch):
+    import asyncio
+
+    class Handle:
+        def __init__(self, delay, action):
+            self.delay, self.action, self.cancelled = delay, action, False
+
+        def cancel(self):
+            self.cancelled = True
+
+    handles = []
+
+    class Loop:
+        def call_later(self, delay, action):
+            handles.append(Handle(delay, action))
+            return handles[-1]
+
+    monkeypatch.setattr(desktop.asyncio, "get_running_loop", Loop)
+    served, trims = [], []
+
+    async def app(scope, receive, send):
+        served.append(scope["type"])
+
+    quiet = desktop._trim_when_quiet(app, trim=lambda: trims.append(True))
+
+    def call(kind):
+        asyncio.run(quiet({"type": kind}, None, None))
+
+    # startup and shutdown are not requests
+    call("lifespan")
+    assert not handles
+    for _ in range(3):
+        call("http")
+    # each request pushes the trim back
+    assert [(h.delay, h.cancelled) for h in handles] == [(desktop.QUIET_SECONDS, True)] * 2 + [
+        (desktop.QUIET_SECONDS, False)
+    ]
+    handles[-1].action()
+    call("http")
+    assert trims == [True] and handles[2].cancelled and not handles[3].cancelled
+    assert served == ["lifespan"] + ["http"] * 4
