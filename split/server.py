@@ -459,7 +459,10 @@ def create_app(
         }
 
     @route("GET", "/api/state")
-    def state() -> dict:
+    def state(job_activity: bool = False) -> dict:
+        if job_activity:
+            # The CLI only needs to know whether a job is competing for the GPU.
+            return {"jobs_active": store().busy(include_downloads=False)}
         return snapshot()
 
     @route("GET", "/api/events")

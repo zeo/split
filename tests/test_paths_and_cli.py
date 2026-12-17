@@ -310,7 +310,17 @@ def test_cli_counts_the_same_statuses_as_active_as_the_queue():
 
 
 @pytest.mark.parametrize("visible_at_read", [True, False])
-def test_cli_busy_uses_one_snapshot_if_a_desktop_starts_during_the_check(visible_at_read, monkeypatch):
+@pytest.mark.parametrize(
+    ("body", "busy"),
+    [
+        (b'{"jobs":[{"status":"running"}]}', True),
+        (b'{"jobs_active":true}', True),
+        (b'{"jobs_active":false}', False),
+    ],
+)
+def test_cli_busy_uses_one_snapshot_if_a_desktop_starts_during_the_check(
+    visible_at_read, body, busy, monkeypatch
+):
     instance = paths.instance_file()
     instance.parent.mkdir(parents=True, exist_ok=True)
     read = Path.read_text
@@ -337,7 +347,7 @@ def test_cli_busy_uses_one_snapshot_if_a_desktop_starts_during_the_check(visible
             probes.append((method, url))
 
         def getresponse(self):
-            reply = io.BytesIO(b'{"jobs":[{"status":"running"}]}')
+            reply = io.BytesIO(body)
             reply.status = 200
             return reply
 
@@ -346,9 +356,10 @@ def test_cli_busy_uses_one_snapshot_if_a_desktop_starts_during_the_check(visible
 
     monkeypatch.setattr(Path, "read_text", read_at_start)
     monkeypatch.setattr(http.client, "HTTPConnection", App)
-    assert cli._app_busy() is visible_at_read
+    assert cli._app_busy() is (visible_at_read and busy)
     assert reads == [instance]
-    assert probes == ([("127.0.0.1:32123", 3), ("GET", "/api/state")] if visible_at_read else [])
+    expected = [("127.0.0.1:32123", 3), ("GET", "/api/state?job_activity=true")]
+    assert probes == (expected if visible_at_read else [])
 
 
 def test_minimized_window_asks_webview2_for_its_low_memory_target(monkeypatch):

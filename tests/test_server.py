@@ -1214,6 +1214,26 @@ def test_failed_metadata_drops_only_the_unqueued_upload(make_jobs, monkeypatch):
         assert Path(next_job["jobs"][0]["source"]).read_bytes() == b"second"
 
 
+def test_job_activity_probe_skips_history_and_does_not_count_downloads(make_jobs, monkeypatch):
+    jobs = make_jobs()
+    monkeypatch.setattr(jobs, "start", lambda: None)
+    jobs.records["song"] = {"status": "done", "created": 1}
+    jobs.downloads["sw"] = {"status": "running"}
+    with TestClient(create_app(jobs=jobs, token=TOKEN), base_url="http://127.0.0.1") as client:
+        full = client.get("/api/state").json()
+        assert full["jobs"] == [jobs.records["song"]]
+        assert full["downloads"] == jobs.downloads
+        assert client.get("/api/state?job_activity=false").json() == full
+        assert jobs.busy()  # installing an update must still wait for the download
+        monkeypatch.setattr(jobs, "snapshot", lambda *_: pytest.fail("the CLI does not need a snapshot"))
+        for status in ("done", "queued", "running", "cancelled", "error"):
+            jobs.records["song"]["status"] = status
+            result = client.get("/api/state?job_activity=true")
+            assert result.json() == {"jobs_active": status in ("queued", "running")}
+        jobs.records.clear()
+        assert client.get("/api/state?job_activity=true").json() == {"jobs_active": False}
+
+
 def test_system_reads_live_worker_status_without_copying_the_queue(make_jobs, monkeypatch):
     jobs = make_jobs()
     monkeypatch.setattr(jobs, "start", lambda: None)

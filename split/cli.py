@@ -113,11 +113,15 @@ def _app_busy() -> bool:
     try:
         app = http.client.HTTPConnection(f"127.0.0.1:{port}", timeout=3)
         try:
-            app.request("GET", "/api/state")
+            app.request("GET", "/api/state?job_activity=true")
             reply = app.getresponse()
             if not 200 <= reply.status < 300:
                 return False
-            return any(job["status"] in ACTIVE for job in json.load(reply)["jobs"])
+            state = json.load(reply)
+            # Older desktops ignore the flag and send their normal full snapshot.
+            if "jobs" in state:
+                return any(job["status"] in ACTIVE for job in state["jobs"])
+            return state["jobs_active"] is True
         finally:
             app.close()
     except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):

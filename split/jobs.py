@@ -263,11 +263,11 @@ class Jobs:
         with self.lock:
             self._changed()
 
-    def busy(self) -> bool:
+    def busy(self, *, include_downloads: bool = True) -> bool:
         with self.lock:
-            return any(r["status"] in ACTIVE for r in self.records.values()) or any(
-                d["status"] in ACTIVE for d in self.downloads.values()
-            )
+            if any(r["status"] in ACTIVE for r in self.records.values()):
+                return True
+            return include_downloads and any(d["status"] in ACTIVE for d in self.downloads.values())
 
     def submit(self, spec: dict, *, upload: Path | None = None) -> dict:
         """On failure discard only a fresh inbox copy passed via upload."""
