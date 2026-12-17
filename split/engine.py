@@ -656,9 +656,10 @@ class Runner:
             lossless.mkdir(exist_ok=True)
 
         def write(key: str, wav: Path, name: str, codec: str) -> str:
-            media.encode(wav, job_dir / name, codec, source, gain)
             if lossless and key in outputs:
-                media.encode(wav, lossless / f"{key}.flac", "flac", source, gain)
+                media.encode(wav, job_dir / name, codec, source, gain, also_flac=lossless / f"{key}.flac")
+            else:
+                media.encode(wav, job_dir / name, codec, source, gain)
             if peaks_dir is not None:
                 media.write_peaks(wav, peaks_dir / f"{key}.json", preview=previews[key])
             return key

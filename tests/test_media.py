@@ -457,3 +457,42 @@ def test_waveform_gain_keeps_nonfinite_reduction_boundaries(tmp_path):
     assert gain == media.shared_gain([wav]) == 1.0
     media.write_peaks(wav, tmp_path / "stem.json", preview=previews["stem"])
     assert (tmp_path / "stem.json").read_text() == json.dumps(media.peaks(wav))
+
+
+@pytest.mark.parametrize(
+    ("rate", "channels", "trim"), [(44100, 2, 1.0), (32000, 1, 0.875), (96000, 2, 0.632)]
+)
+def test_paired_encode_keeps_each_format_and_uses_one_input(tmp_path, monkeypatch, rate, channels, trim):
+    source = tone(tmp_path / "input.wav", rate=rate, channels=channels, seconds=0.1)
+    mix = tmp_path / "mix.wav"
+    shape = media.decode(source, mix)
+    old_mp3, old_flac = tmp_path / "standalone.mp3", tmp_path / "standalone.flac"
+    media.encode(mix, old_mp3, "mp3", shape, trim)
+    media.encode(mix, old_flac, "flac", shape, trim)
+    actual_mp3, actual_flac = tmp_path / "paired.mp3", tmp_path / "paired.flac"
+    calls = []
+    ffmpeg = media._ffmpeg
+
+    def track(*args):
+        calls.append(args)
+        return ffmpeg(*args)
+
+    monkeypatch.setattr(media, "_ffmpeg", track)
+    media.encode(mix, actual_mp3, "mp3", shape, trim, also_flac=actual_flac)
+    assert len(calls) == 1 and calls[0].count("-i") == 1
+    assert actual_mp3.read_bytes() == old_mp3.read_bytes()
+    assert actual_flac.read_bytes() == old_flac.read_bytes()
+    assert sf.info(actual_mp3).samplerate == min(rate, 48000)
+    assert sf.info(actual_flac).samplerate == rate
+    assert sf.info(actual_flac).subtype == "PCM_24"
+    assert sf.info(actual_mp3).channels == sf.info(actual_flac).channels == channels
+
+
+def test_paired_encode_reports_a_failed_companion(tmp_path):
+    source = tone(tmp_path / "source.wav", seconds=0.1)
+    mix = tmp_path / "mix.wav"
+    shape = media.decode(source, mix)
+    with pytest.raises(media.MediaError, match=r"vocals\.mp3 and vocals\.flac"):
+        media.encode(
+            mix, tmp_path / "vocals.mp3", "mp3", shape, also_flac=tmp_path / "missing" / "vocals.flac"
+        )

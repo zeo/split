@@ -162,8 +162,7 @@ def decode(source: Path, dest: Path, *, work_rate: int = WORK_RATE) -> Source:
     return Source(sample_rate=rate, channels=channels, duration=info.duration)
 
 
-def encode(wav: Path, dest: Path, fmt: str, source: Source, gain: float = 1.0) -> None:
-    """Write a stem in the requested format at the source's own rate and channel count."""
+def _encode_args(dest: Path, fmt: str, source: Source, gain: float) -> list[str | Path]:
     codec = {
         "wav": ["-c:a", "pcm_s24le"],
         "flac": "-c:a flac -sample_fmt s32 -bits_per_raw_sample 24 -compression_level 8".split(),
@@ -173,10 +172,28 @@ def encode(wav: Path, dest: Path, fmt: str, source: Source, gain: float = 1.0) -
     if fmt == "mp3":
         shape = ["-ar", str(min(source.sample_rate, 48000)), "-ac", str(source.channels)]
     level = ["-af", f"volume={gain:.6f}"] if gain != 1.0 else []
-    result = _ffmpeg("-i", wav, *level, *shape, *codec, dest)
+    return [*level, *shape, *codec, dest]
+
+
+def encode(
+    wav: Path,
+    dest: Path,
+    fmt: str,
+    source: Source,
+    gain: float = 1.0,
+    *,
+    also_flac: Path | None = None,
+) -> None:
+    """Encode an export and optional lossless companion from one input read."""
+    args = _encode_args(dest, fmt, source, gain)
+    if also_flac is not None:
+        # Keep each format's own channel count, rate, trim and codec options.
+        args.extend(_encode_args(also_flac, "flac", source, gain))
+    result = _ffmpeg("-i", wav, *args)
     if result.returncode != 0:
         reason = (result.stderr.strip().splitlines() or ["unknown error"])[-1]
-        raise MediaError(f"Could not encode {dest.name}: {reason}")
+        label = f"{dest.name} and {also_flac.name}" if also_flac is not None else dest.name
+        raise MediaError(f"Could not encode {label}: {reason}")
 
 
 def _mix_blocks(tracks: list[tuple[sf.SoundFile, float]], output: sf.SoundFile, measure: bool) -> float:
