@@ -180,3 +180,31 @@ export function whenNative(callback) {
   if (native()) callback(native());
   else window.addEventListener("pywebviewready", () => callback(native()), { once: true });
 }
+
+// nothing playing and no input for `delay` ms lets the desktop host lower webview2's
+// memory target; the next input, or coming back from the taskbar, ends the rest
+export function restWhenIdle(page, bridge, busy, delay = 30_000) {
+  const view = page.defaultView;
+  let timer = null;
+  let resting = false;
+  const count = () => {
+    view.clearTimeout(timer);
+    timer = view.setTimeout(() => {
+      if (busy()) return count();
+      resting = true;
+      bridge.rest(true);
+    }, delay);
+  };
+  const wake = () => {
+    if (page.hidden) return;
+    if (resting) {
+      resting = false;
+      bridge.rest(false);
+    }
+    count();
+  };
+  for (const type of ["pointerdown", "keydown", "wheel", "visibilitychange"]) {
+    page.addEventListener(type, wake, { capture: true, passive: true });
+  }
+  count();
+}

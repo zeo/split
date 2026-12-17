@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 globalThis.document = { querySelector: () => ({ content: "test-token" }) };
-const { api, catalogUpdates, exportSession, subscribe, takeOffer, waveform } = await import("../../web/api.js");
+const { api, catalogUpdates, exportSession, restWhenIdle, subscribe, takeOffer, waveform } = await import("../../web/api.js");
 delete globalThis.document;
 
 test("submitting follows the first queued ID from receipts and legacy servers", async (t) => {
@@ -421,4 +421,38 @@ test("a broken progress event reconnects before any more partial updates", (t) =
   sources.at(-1).onmessage(full);
   sources.at(-1).progress(tick);
   assert.deepEqual(received, [JSON.parse(tick.data)]);
+});
+
+test("the page rests only after a silent, untouched spell and wakes on input or return", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const page = new EventTarget();
+  Object.assign(page, { hidden: false, defaultView: globalThis });
+  const calls = [];
+  let playing = false;
+  restWhenIdle(page, { rest: (on) => calls.push(on) }, () => playing, 1000);
+  const send = (type) => page.dispatchEvent(new Event(type));
+  t.mock.timers.tick(999);
+  send("pointerdown");
+  t.mock.timers.tick(999);
+  // input pushes the rest back without a wake for a page that is not resting
+  assert.deepEqual(calls, []);
+  playing = true;
+  t.mock.timers.tick(5000);
+  assert.deepEqual(calls, []);
+  playing = false;
+  t.mock.timers.tick(1000);
+  assert.deepEqual(calls, [true]);
+  // hiding the page is not input, and a rest is never sent twice
+  page.hidden = true;
+  send("visibilitychange");
+  t.mock.timers.tick(5000);
+  assert.deepEqual(calls, [true]);
+  page.hidden = false;
+  send("visibilitychange");
+  assert.deepEqual(calls, [true, false]);
+  for (const type of ["keydown", "wheel"]) {
+    t.mock.timers.tick(1000);
+    send(type);
+  }
+  assert.deepEqual(calls, [true, false, true, false, true, false]);
 });

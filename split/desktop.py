@@ -179,33 +179,44 @@ def _trim_when_quiet(app, trim=_trim_working_set, delay: float = QUIET_SECONDS):
     return quiet
 
 
-def _lighten_when_minimized(form, view, trim=_trim_working_set) -> None:
+def _lighten_when_idle(form, view, trim=_trim_working_set):
+    """Ask webview2 for its low memory target while minimized or resting; returns the page's rest switch."""
     # the form's own Resize runs on the ui thread in order, unlike pywebview's threaded
     # minimized and restored events; webview2 does not go back to normal by itself
     from Microsoft.Web.WebView2.Core import CoreWebView2MemoryUsageTargetLevel as Level
     from System import NotImplementedException
     from System.Windows.Forms import FormWindowState
 
-    low = False
-    was_minimized = False
+    low = minimized = resting = False
 
-    def resize(*_) -> None:
-        nonlocal low, was_minimized
-        minimized = form.WindowState == FormWindowState.Minimized
-        if minimized and not was_minimized:
-            trim()
-        was_minimized = minimized
+    def settle() -> None:
+        nonlocal low
+        quiet = minimized or resting
         core = view.CoreWebView2
-        if minimized == low or core is None:
+        if quiet == low or core is None:
             return
         try:
-            core.MemoryUsageTargetLevel = Level.Low if minimized else Level.Normal
+            core.MemoryUsageTargetLevel = Level.Low if quiet else Level.Normal
         except NotImplementedException:
             # runtimes without ICoreWebView2_19 keep their usual footprint
             return
-        low = minimized
+        low = quiet
+
+    def resize(*_) -> None:
+        nonlocal minimized
+        now = form.WindowState == FormWindowState.Minimized
+        if now and not minimized:
+            trim()
+        minimized = now
+        settle()
+
+    def rest(on: bool) -> None:
+        nonlocal resting
+        resting = on
+        settle()
 
     form.Resize += resize
+    return lambda on: _on_ui(form, lambda: rest(on))
 
 
 def _on_ui(form, action) -> None:
@@ -225,6 +236,7 @@ class Bridge:
         self._maximized = False
         self._minimum = (0, 0)
         self._title_bar = False
+        self._rest = None
 
     def chrome(self) -> dict:
         return {"custom": CUSTOM_CHROME, "maximized": self._maximized, "titleBar": self._title_bar}
@@ -245,6 +257,11 @@ class Bridge:
 
         chosen = self._window.create_file_dialog(webview.FileDialog.FOLDER)
         return chosen[0] if chosen else None
+
+    def rest(self, on: bool) -> None:
+        # the page has been silent and untouched for a while, or is back in use
+        if self._rest:
+            self._rest(bool(on))
 
     def window_resize(self, edge: str) -> None:
         if self._hwnd and edge in EDGES and not self._maximized:
@@ -301,7 +318,7 @@ class Bridge:
             _round_corners(self._hwnd)
             _on_ui(form, fit_maximize)
             form.LocationChanged += lambda *_: fit_maximize()
-            _lighten_when_minimized(form, form.browser.webview)
+            self._rest = _lighten_when_idle(form, form.browser.webview)
 
         def loaded() -> None:
             if not pending:

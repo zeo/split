@@ -362,7 +362,7 @@ def test_cli_busy_uses_one_snapshot_if_a_desktop_starts_during_the_check(
     assert probes == (expected if visible_at_read else [])
 
 
-def test_minimized_window_trims_and_asks_webview2_for_its_low_memory_target(monkeypatch):
+def test_minimized_or_resting_window_asks_webview2_for_its_low_memory_target(monkeypatch):
     from types import SimpleNamespace
 
     class NotImplementedException(Exception):
@@ -404,8 +404,9 @@ def test_minimized_window_trims_and_asks_webview2_for_its_low_memory_target(monk
         for handler in form.Resize:
             handler(form, None)
 
+    monkeypatch.setattr(desktop, "_on_ui", lambda form, action: action())
     trims = []
-    desktop._lighten_when_minimized(form, view, trim=lambda: trims.append(form.WindowState))
+    rest = desktop._lighten_when_idle(form, view, trim=lambda: trims.append(form.WindowState))
     # the webview is not ready yet: nothing to set, but the process is still trimmed
     to("minimized")
     assert trims == ["minimized"]
@@ -413,11 +414,28 @@ def test_minimized_window_trims_and_asks_webview2_for_its_low_memory_target(monk
     for state in ("normal", "minimized", "minimized", "maximized", "normal", "minimized", "normal"):
         to(state)
     assert core.levels == ["low", "normal", "low", "normal"]
+    # a rest overlapping a minimize keeps the low target until both have ended
+    for step in (lambda: rest(True), lambda: to("minimized"), lambda: to("normal"), lambda: rest(False)):
+        step()
+    assert core.levels == ["low", "normal", "low", "normal", "low", "normal"]
+    rest(False)
+    assert len(core.levels) == 6
     view.CoreWebView2 = Core(supported=False)
     to("minimized")
     to("normal")
+    rest(True)
     # once per minimize, even where the runtime has no memory target
-    assert trims == ["minimized"] * 4
+    assert trims == ["minimized"] * 5
+
+
+def test_bridge_passes_the_page_rest_to_the_window_once_shown():
+    bridge = desktop.Bridge()
+    bridge.rest(True)
+    switched = []
+    bridge._rest = switched.append
+    bridge.rest(1)
+    bridge.rest(0)
+    assert switched == [True, False]
 
 
 def test_app_page_trims_the_working_set_once_after_launch_settles(monkeypatch):

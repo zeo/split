@@ -1,4 +1,4 @@
-import { api, catalogUpdates, exportSession, native, subscribe, takeOffer, waveform, whenNative } from "./api.js";
+import { api, catalogUpdates, exportSession, native, restWhenIdle, subscribe, takeOffer, waveform, whenNative } from "./api.js";
 import { drawLaneWave, formatTime, observeLanes, playbackFrames, removeLanes, revealPlayed, rulerRenderer, TimelineDrag } from "./lanes.js";
 import { Mixer } from "./mixer.js";
 import { StagedList, bindJobRows, downloading, queueProgress, queueRetries, stepsForStems, syncJobRows, syncModelRows, updateJobBar, updateTaskLabel, uploadGroups } from "./staging.js";
@@ -1190,6 +1190,7 @@ $("edges").addEventListener("mousedown", (event) => {
 $("win-min").addEventListener("click", () => native().window_minimize());
 $("win-max").addEventListener("click", () => native().window_toggle());
 $("win-close").addEventListener("click", () => native().window_close());
+whenNative((bridge) => restWhenIdle(document, bridge, () => mixer.playing || Boolean(mixer.starting)));
 
 /* intake: drops, picker, keyboard */
 
