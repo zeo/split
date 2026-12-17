@@ -967,6 +967,41 @@ def test_waveform_read_keeps_file_headers_ranges_and_live_contents(client, tmp_p
 
 
 @pytest.mark.parametrize("lane", ["stems/vocals", "original"])
+def test_only_whole_tracks_use_larger_reads(client, tmp_path, monkeypatch, lane):
+    body = {"paths": [str(song_in(tmp_path, "song.wav"))], "task": "vocals"}
+    created = authed(client, "POST", "/api/jobs", json=body).json()
+    job = wait_for(client.jobs, created["jobs"][0]["id"])
+    filename = job["original"] if lane == "original" else job["outputs"]["vocals"]
+    block = 256 * 1024
+    contents = bytes(range(256)) * (2 * block // 256) + b"tail"
+    (client.jobs.job_dir(job["id"]) / filename).write_bytes(contents)
+    url = f"/api/jobs/{job['id']}/{lane}"
+    chunks = []
+    serve = server.FileResponse.__call__
+
+    async def observe(response, scope, receive, send):
+        async def record(message):
+            if message["type"] == "http.response.body" and message.get("body"):
+                chunks.append(len(message["body"]))
+            await send(message)
+
+        await serve(response, scope, receive, record)
+
+    monkeypatch.setattr(server.FileResponse, "__call__", observe)
+    full = client.get(url)
+    assert full.content == contents
+    assert chunks == [block, block, 4]
+    chunks.clear()
+    part = client.get(url, headers={"Range": "bytes=1-", "If-Range": full.headers["etag"]})
+    assert part.status_code == 206 and part.content == contents[1:]
+    assert max(chunks) == server.FileResponse.chunk_size < block
+    chunks.clear()
+    preview = client.get(url + "?preview=true")
+    assert preview.content == contents and preview.headers == full.headers
+    assert max(chunks) == server.FileResponse.chunk_size
+
+
+@pytest.mark.parametrize("lane", ["stems/vocals", "original"])
 def test_streamed_preview_ranges_take_turns_without_truncating_the_file(client, tmp_path, lane):
     body = {"paths": [str(song_in(tmp_path, "song.wav"))], "task": "vocals"}
     created = authed(client, "POST", "/api/jobs", json=body).json()

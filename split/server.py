@@ -80,6 +80,17 @@ class _PreviewResponse(FileResponse):
         await super().__call__(scope, receive, send)
 
 
+def _track_response(request: Request, path: Path, *, preview: bool, **kwargs) -> FileResponse:
+    if preview:
+        return _PreviewResponse(path, **kwargs)
+    response = FileResponse(path, **kwargs)
+    # A buffered preview fetches the whole track. Amortise the worker hand-off
+    # per read, but keep the smaller chunks for seeks and streamed playback.
+    if "range" not in request.headers:
+        response.chunk_size = 256 * 1024
+    return response
+
+
 # Query flags parse as they did under FastAPI's pydantic validation.
 _TRUE = frozenset(("1", "on", "t", "true", "y", "yes"))
 _FALSE = frozenset(("0", "off", "f", "false", "n", "no"))
@@ -628,11 +639,14 @@ def create_app(
         return {"deleted": job_id}
 
     @route("GET", "/api/jobs/{job_id}/stems/{stem}")
-    def get_stem(job_id: str, stem: str, download: bool = False, preview: bool = False) -> FileResponse:
+    def get_stem(
+        job_id: str, stem: str, request: Request, download: bool = False, preview: bool = False
+    ) -> FileResponse:
         job, path = output(job_id, stem)
-        response = _PreviewResponse if preview and not download else FileResponse
-        return response(
+        return _track_response(
+            request,
             path,
+            preview=preview and not download,
             media_type=media.MEDIA_TYPES[job["format"]],
             filename=f"{job['name']} - {stem}.{job['format']}",
             content_disposition_type="attachment" if download else "inline",
@@ -683,9 +697,8 @@ def create_app(
         return path
 
     @route("GET", "/api/jobs/{job_id}/original")
-    def get_original(job_id: str, preview: bool = False) -> FileResponse:
-        response = _PreviewResponse if preview else FileResponse
-        return response(original(job_id), media_type="audio/flac")
+    def get_original(job_id: str, request: Request, preview: bool = False) -> FileResponse:
+        return _track_response(request, original(job_id), preview=preview, media_type="audio/flac")
 
     @route("GET", "/api/jobs/{job_id}/peaks/{stem}")
     def get_peaks(job_id: str, stem: str, request: Request) -> Response:
