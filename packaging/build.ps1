@@ -16,7 +16,7 @@ $uv = if (Get-Command uv -ErrorAction SilentlyContinue) { @('uv') } else { @('py
 
 function Invoke-Uv {
   param([string[]]$Arguments)
-  $command = $uv + $Arguments
+  $command = @($uv) + $Arguments
   & $command[0] @($command | Select-Object -Skip 1)
   if ($LASTEXITCODE -ne 0) { throw "uv $($Arguments -join ' ') failed with exit code $LASTEXITCODE" }
 }
