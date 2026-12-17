@@ -148,6 +148,8 @@ def _separator_class():
         def list_supported_model_files(self):
             grouped = {"MDXC": {}, "Demucs": {}}
             for model in MODELS.values():
+                if model.arch not in ("roformer", "demucs"):
+                    continue
                 group = "Demucs" if model.arch == "demucs" else "MDXC"
                 grouped[group][model.id] = {
                     "filename": model.load_name,
@@ -444,6 +446,15 @@ class Runner:
         self, model: Model, source: Path, out: Path, report: Callable[[float], None]
     ) -> dict[str, Path]:
         out.mkdir(parents=True, exist_ok=True)
+        if model.arch == "scformer":
+            import torch
+
+            from . import compact
+
+            device = torch.device(self.device["kind"])
+            checkpoint, config = map(weights.file_path, model.files)
+            network = compact.load_model(checkpoint, config, device)
+            return compact.separate(network, source, out, device, report)
         separator = self._load(model, out)
         _Bar.sink = report
         try:

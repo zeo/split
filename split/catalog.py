@@ -18,6 +18,16 @@ class WeightFile:
 
 # every weight file split may download, pinned to the bytes that were tested
 _PINS: dict[str, tuple[str, int, str]] = {
+    "scformer_fp16_musdb_moises_sdr_9.3759.ckpt": (
+        "https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.24/scformer_fp16_musdb_moises_sdr_9.3759.ckpt",
+        40268927,
+        "34e1d65708d77491012aeeda3c0a84a6e8da67bc967c75bc2fabcb7ed541f3cb",
+    ),
+    "scformer_fp16_musdb_moises_sdr_9.3759.yaml": (
+        "https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.24/scformer_fp16_musdb_moises_sdr_9.3759.yaml",
+        3633,
+        "b266174fc1333a3335f9808293d896df8878e7a73c0435b8bd1ea85e8f77de17",
+    ),
     "bs_roformer_vocals_resurrection_unwa.ckpt": (
         "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/bs_roformer_vocals_resurrection_unwa.ckpt",
         204510749,
@@ -417,6 +427,20 @@ _MODELS = [
         "https://github.com/adefossez/demucs",
     ),
     Model(
+        "scformer-small",
+        "SC-Former Small",
+        "Roman Solovyev (ZFTurbo)",
+        "scformer",
+        _files(
+            "scformer_fp16_musdb_moises_sdr_9.3759.ckpt",
+            "scformer_fp16_musdb_moises_sdr_9.3759.yaml",
+        ),
+        {s: s for s in ("vocals", "bass", "drums", "other")},
+        "MIT",
+        "https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/tag/v1.0.24",
+        note="MUSDB18HQ + MoisesDB weights. Upstream reports 9.38 dB average SDR on MUSDB18HQ.",
+    ),
+    Model(
         "drumsep-5",
         "DrumSep 5-stem",
         "aufr33 and jarredou",
@@ -686,6 +710,12 @@ TASKS: dict[str, Task] = {
                     "Best",
                     "BS-RoFormer SW, with guitar and piano folded into other",
                     (_one("sw", BAND4),),
+                ),
+                Tier(
+                    "compact",
+                    "Compact",
+                    "SC-Former Small: a 40 MB download",
+                    (_one("scformer-small"),),
                 ),
             ),
         ),

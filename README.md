@@ -32,7 +32,7 @@ Use a driver from the R580 branch or newer. Without a supported GPU split runs o
 | Denoise | clean, noise, at Mild, Normal or Aggressive | aufr33 denoise |
 | Crowd | clean, crowd | aufr33 and viperx crowd |
 
-Vocals, Instrumental and Karaoke have an Ultra tier that averages two or three models. On those tiers Clear Cut keeps only what the models agree on, for less bleed between stems; Deep Extraction keeps what any of them found, for more detail. Vocals, Instrumental and 4 stems have a Fast tier. The cleanup tasks can isolate the vocal first, so de-reverb treats the voice and not the whole mix.
+Vocals, Instrumental and Karaoke have an Ultra tier that averages two or three models. On those tiers Clear Cut keeps only what the models agree on, for less bleed between stems; Deep Extraction keeps what any of them found, for more detail. Vocals, Instrumental and 4 stems have a Fast tier. The 4 stems task also offers **Compact** (SC-Former Small), a 40 MB download. Select it in the app or run `split separate song.flac --task band4 --tier compact`. The cleanup tasks can isolate the vocal first, so de-reverb treats the voice and not the whole mix.
 
 The models are the top downloadable entries on the [MVSEP leaderboards](https://mvsep.com/quality_checker/multisong_leaderboard) as of October 2026. On an RTX 4070 Ti a four-and-a-half-minute song takes about two minutes on Vocals.
 
