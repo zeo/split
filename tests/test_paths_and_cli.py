@@ -362,7 +362,7 @@ def test_cli_busy_uses_one_snapshot_if_a_desktop_starts_during_the_check(
     assert probes == (expected if visible_at_read else [])
 
 
-def test_minimized_window_asks_webview2_for_its_low_memory_target(monkeypatch):
+def test_minimized_window_trims_and_asks_webview2_for_its_low_memory_target(monkeypatch):
     from types import SimpleNamespace
 
     class NotImplementedException(Exception):
@@ -404,9 +404,11 @@ def test_minimized_window_asks_webview2_for_its_low_memory_target(monkeypatch):
         for handler in form.Resize:
             handler(form, None)
 
-    desktop._lighten_when_minimized(form, view)
-    # the webview is not ready yet: nothing to set
+    trims = []
+    desktop._lighten_when_minimized(form, view, trim=lambda: trims.append(form.WindowState))
+    # the webview is not ready yet: nothing to set, but the process is still trimmed
     to("minimized")
+    assert trims == ["minimized"]
     view.CoreWebView2 = core = Core()
     for state in ("normal", "minimized", "minimized", "maximized", "normal", "minimized", "normal"):
         to(state)
@@ -414,3 +416,5 @@ def test_minimized_window_asks_webview2_for_its_low_memory_target(monkeypatch):
     view.CoreWebView2 = Core(supported=False)
     to("minimized")
     to("normal")
+    # once per minimize, even where the runtime has no memory target
+    assert trims == ["minimized"] * 4

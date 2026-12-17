@@ -142,7 +142,20 @@ def _follow_cursor(hwnd: int, edge: str, minimum: tuple[int, int]) -> None:
         time.sleep(1 / 120)
 
 
-def _lighten_when_minimized(form, view) -> None:
+def _trim_working_set() -> None:
+    # startup-only pages (imports, clr jit, window setup) otherwise stay resident until memory
+    # runs low; the commit charge is unchanged and pages still in use fault back in
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.SetProcessWorkingSetSize.argtypes = (wintypes.HANDLE, ctypes.c_size_t, ctypes.c_size_t)
+    everything = ctypes.c_size_t(-1)
+    kernel32.SetProcessWorkingSetSize(kernel32.GetCurrentProcess(), everything, everything)
+
+
+def _lighten_when_minimized(form, view, trim=_trim_working_set) -> None:
     # the form's own Resize runs on the ui thread in order, unlike pywebview's threaded
     # minimized and restored events; webview2 does not go back to normal by itself
     from Microsoft.Web.WebView2.Core import CoreWebView2MemoryUsageTargetLevel as Level
@@ -150,10 +163,14 @@ def _lighten_when_minimized(form, view) -> None:
     from System.Windows.Forms import FormWindowState
 
     low = False
+    was_minimized = False
 
     def resize(*_) -> None:
-        nonlocal low
+        nonlocal low, was_minimized
         minimized = form.WindowState == FormWindowState.Minimized
+        if minimized and not was_minimized:
+            trim()
+        was_minimized = minimized
         core = view.CoreWebView2
         if minimized == low or core is None:
             return
