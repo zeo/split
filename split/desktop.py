@@ -142,6 +142,10 @@ def _follow_cursor(hwnd: int, edge: str, minimum: tuple[int, int]) -> None:
         time.sleep(1 / 120)
 
 
+# long enough for the page's first requests after it loads, so only startup is left behind
+LAUNCH_SETTLE_SECONDS = 5.0
+
+
 def _trim_working_set() -> None:
     # startup-only pages (imports, clr jit, window setup) otherwise stay resident until memory
     # runs low; the commit charge is unchanged and pages still in use fault back in
@@ -243,9 +247,10 @@ class Bridge:
     def window_close(self) -> None:
         self._window.destroy()
 
-    def _attach(self, window, url: str) -> None:
+    def _attach(self, window, url: str, trim=_trim_working_set if sys.platform == "win32" else None) -> None:
         self._window = window
         pending = [url]
+        settle = [trim] if trim else []
 
         def fit_maximize() -> None:
             # a borderless form maximizes over the taskbar unless told where the work area ends;
@@ -280,6 +285,10 @@ class Bridge:
 
         def loaded() -> None:
             if not pending:
+                if settle:
+                    timer = threading.Timer(LAUNCH_SETTLE_SECONDS, settle.pop())
+                    timer.daemon = True
+                    timer.start()
                 return
             if CUSTOM_CHROME:
                 _on_ui(window.native, title_bar)

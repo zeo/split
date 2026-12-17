@@ -418,3 +418,44 @@ def test_minimized_window_trims_and_asks_webview2_for_its_low_memory_target(monk
     to("normal")
     # once per minimize, even where the runtime has no memory target
     assert trims == ["minimized"] * 4
+
+
+def test_app_page_trims_the_working_set_once_after_launch_settles(monkeypatch):
+    from types import SimpleNamespace
+
+    class Event(list):
+        def __iadd__(self, handler):
+            self.append(handler)
+            return self
+
+    timers = []
+
+    class Timer:
+        def __init__(self, delay, action):
+            self.delay, self.action, self.daemon, self.started = delay, action, False, False
+            timers.append(self)
+
+        def start(self):
+            self.started = True
+
+    monkeypatch.setattr(desktop, "CUSTOM_CHROME", False)
+    monkeypatch.setattr(desktop.threading, "Timer", Timer)
+    events = SimpleNamespace(shown=Event(), loaded=Event(), maximized=Event(), restored=Event())
+    urls = []
+    window = SimpleNamespace(events=events, load_url=urls.append)
+    trims = []
+    desktop.Bridge()._attach(window, "http://127.0.0.1:1/#launch", trim=lambda: trims.append(True))
+
+    def load():
+        for handler in events.loaded:
+            handler()
+
+    # the blank first page only hands over to the app page
+    load()
+    assert urls == ["http://127.0.0.1:1/#launch"] and not timers
+    for _ in range(3):
+        load()
+    assert [(t.delay, t.daemon, t.started) for t in timers] == [(desktop.LAUNCH_SETTLE_SECONDS, True, True)]
+    assert not trims
+    timers[0].action()
+    assert trims == [True]
