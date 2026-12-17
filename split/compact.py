@@ -1,4 +1,4 @@
-"""SC-Former Small inference with bounded overlap-add audio buffers."""
+"""Streaming overlap-add inference for the pinned four-stem backends."""
 
 from __future__ import annotations
 
@@ -12,23 +12,24 @@ import torch.nn.functional as F
 import yaml
 
 from . import media
-from ._scformer import SCNetRoformer
 
 # The upstream checkpoint/config pair is matched to stereo 44.1 kHz.
 STEMS = ("vocals", "bass", "drums", "other")
 WIDTH = 352800
 
 
-class _ConfigLoader(yaml.SafeLoader):
+class SafeConfig(yaml.SafeLoader):
     """Allow the tuple syntax used by the pinned config, not Python objects."""
 
 
-_ConfigLoader.add_constructor("tag:yaml.org,2002:python/tuple", yaml.SafeLoader.construct_sequence)
+SafeConfig.add_constructor("tag:yaml.org,2002:python/tuple", yaml.SafeLoader.construct_sequence)
 
 
-def load_model(checkpoint: Path, config: Path, device: torch.device) -> SCNetRoformer:
+def load_model(checkpoint: Path, config: Path, device: torch.device) -> torch.nn.Module:
+    from ._scformer import SCNetRoformer
+
     with config.open(encoding="utf-8") as handle:
-        cfg = yaml.load(handle, Loader=_ConfigLoader)
+        cfg = yaml.load(handle, Loader=SafeConfig)
     if (
         cfg["audio"]["sample_rate"] != media.WORK_RATE
         or cfg["audio"]["num_channels"] != 2
@@ -77,10 +78,12 @@ def separate(
     progress: Callable[[float], None],
     *,
     width: int = WIDTH,
+    overlap: int = 2,
+    rate: int = media.WORK_RATE,
 ) -> dict[str, Path]:
-    """Use the author's 50% overlap and linear crossfades, one chunk at a time."""
+    """Use model-specific overlap and linear crossfades, one chunk at a time."""
     paths = {stem: out / f"{stem}.wav" for stem in STEMS}
-    hop = width // 2
+    hop = width // overlap
     fade = width // 10
     size = len(STEMS)
     window = torch.ones(width)
@@ -89,10 +92,11 @@ def separate(
 
     with ExitStack() as stack:
         track = stack.enter_context(sf.SoundFile(source))
-        if track.channels != 2 or track.samplerate != media.WORK_RATE or not track.frames:
-            raise media.MediaError("SC-Former requires decoded stereo 44.1 kHz audio")
+        if track.channels != 2 or track.samplerate != rate or not track.frames:
+            raise media.MediaError(f"Separation requires decoded stereo {rate} Hz audio")
         length = track.frames
-        border = hop if length > width else 0
+        margin = width - hop
+        border = margin if length > 2 * margin else 0
         padded_len = length + 2 * border
         writers = [
             stack.enter_context(sf.SoundFile(path, "w", track.samplerate, 2, subtype="FLOAT"))
@@ -100,14 +104,15 @@ def separate(
         ]
         sums = torch.zeros(size, 2, width)
         counter = torch.zeros(width)
-        for offset in range(0, padded_len, hop):
+        # Later windows wholly in the trailing reflection cannot touch output.
+        for offset in range(0, length + border, hop):
             n = min(width, padded_len - offset)
             audio = _read_reflected(track, offset - border, offset - border + n)
             if n != width:
-                audio = F.pad(audio, (0, width - n), mode="reflect" if n > hop else "constant")
+                audio = F.pad(audio, (0, width - n), mode="reflect" if n > width // 2 else "constant")
             prediction = model(audio.unsqueeze(0).to(device)).to("cpu", torch.float32)
             if prediction.shape != (1, size, 2, width):
-                raise RuntimeError(f"Unexpected SC-Former output shape: {tuple(prediction.shape)}")
+                raise RuntimeError(f"Unexpected separator output shape: {tuple(prediction.shape)}")
             weight = window
             if offset == 0 or offset + hop >= padded_len:
                 weight = window.clone()
@@ -122,14 +127,20 @@ def separate(
             if left < right:
                 block = sums[..., left:right] / counter[left:right]
                 if not torch.isfinite(block).all():
-                    raise RuntimeError("SC-Former produced non-finite audio")
+                    raise RuntimeError("The separator produced non-finite audio")
                 for writer, stem in zip(writers, block, strict=True):
                     writer.write(stem.T.contiguous().numpy())
                 progress((offset + right - border) / length)
 
-            # The next chunk can only add to the second half of this buffer.
-            sums[..., :hop].copy_(sums[..., hop:])
-            sums[..., hop:].zero_()
-            counter[:hop].copy_(counter[hop:])
-            counter[hop:].zero_()
+            # Shift unfinished overlap into the next window. At 2x overlap the
+            # views don't overlap; larger overlaps need a temporary copy.
+            retained = sums[..., hop:]
+            counts = counter[hop:]
+            if width > 2 * hop:
+                retained = retained.clone()
+                counts = counts.clone()
+            sums[..., :-hop].copy_(retained)
+            sums[..., -hop:].zero_()
+            counter[:-hop].copy_(counts)
+            counter[-hop:].zero_()
     return paths

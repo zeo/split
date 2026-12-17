@@ -220,9 +220,17 @@ def _free_gpu() -> None:
         torch.cuda.empty_cache()
 
 
-def work_bytes(recipe: list[Step], wanted: list[str], duration: float, rate: int, channels: int) -> int:
+def work_bytes(
+    recipe: tuple[Step, ...],
+    wanted: list[str],
+    duration: float,
+    rate: int,
+    channels: int,
+    *,
+    work_rate: int = media.WORK_RATE,
+) -> int:
     """Disk a job needs at its peak: float wavs for every model stem plus the encoded outputs."""
-    float_second = media.WORK_RATE * 2 * 4
+    float_second = work_rate * 2 * 4
     model_stems = sum(len(MODELS[m].stems) for step in recipe for m in step.models)
     averaged = sum(len(step.outputs) for step in recipe if len(step.models) > 1)
     floats = float_second * (1 + model_stems + averaged + len(wanted))
@@ -446,13 +454,27 @@ class Runner:
         self, model: Model, source: Path, out: Path, report: Callable[[float], None]
     ) -> dict[str, Path]:
         out.mkdir(parents=True, exist_ok=True)
-        if model.arch == "scformer":
+        if model.arch in ("scformer", "subroformer"):
             import torch
 
             from . import compact
 
             device = torch.device(self.device["kind"])
             checkpoint, config = map(weights.file_path, model.files)
+            if model.arch == "subroformer":
+                from . import subroformer
+
+                network = subroformer.load_model(checkpoint, config, device)
+                return compact.separate(
+                    network,
+                    source,
+                    out,
+                    device,
+                    report,
+                    width=subroformer.WIDTH,
+                    overlap=subroformer.OVERLAP,
+                    rate=subroformer.WORK_RATE,
+                )
             network = compact.load_model(checkpoint, config, device)
             return compact.separate(network, source, out, device, report)
         separator = self._load(model, out)
@@ -515,10 +537,16 @@ class Runner:
 
         progress("decode", "Reading audio")
         mix = work / "mix.wav"
-        source = media.decode(Path(request["source"]), mix)
+        rates = {MODELS[m].work_rate for s in recipe for m in s.models}
+        if len(rates) != 1:
+            raise ValueError("A separation recipe must use a single model sample rate")
+        (work_rate,) = rates
+        source = media.decode(Path(request["source"]), mix, work_rate=work_rate)
         paths.require_space(
             job_dir,
-            work_bytes(recipe, wanted, source.duration, source.sample_rate, source.channels),
+            work_bytes(
+                recipe, wanted, source.duration, source.sample_rate, source.channels, work_rate=work_rate
+            ),
             "Separating this song",
         )
         done += 1

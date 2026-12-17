@@ -17,6 +17,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
+from .catalog import DEFAULT_WORK_RATE
 from .catalog import FORMATS as FORMATS
 from .paths import ffmpeg_bin
 
@@ -26,7 +27,7 @@ if TYPE_CHECKING:
     import numpy as np
     import soundfile as sf
 
-WORK_RATE = 44100
+WORK_RATE = DEFAULT_WORK_RATE
 MEDIA_TYPES = {"wav": "audio/wav", "flac": "audio/flac", "mp3": "audio/mpeg"}
 EXTENSIONS = tuple("mp3 wav flac ogg opus m4a aac aif aiff wma mp4 mkv mov webm".split())
 MAX_FILES = 500
@@ -140,18 +141,18 @@ def _audio_modules():
     return np, sf
 
 
-def decode(source: Path, dest: Path) -> Source:
-    """Decode any container to 44.1 kHz stereo float wav, the format every model expects."""
+def decode(source: Path, dest: Path, *, work_rate: int = WORK_RATE) -> Source:
+    """Decode any container to stereo float WAV at the active model's sample rate."""
     _, sf = _audio_modules()
 
     result = _ffmpeg(
-        "-i", source, "-map", "0:a:0", "-vn", "-ac", "2", "-ar", WORK_RATE, "-c:a", "pcm_f32le", dest
+        "-i", source, "-map", "0:a:0", "-vn", "-ac", "2", "-ar", work_rate, "-c:a", "pcm_f32le", dest
     )
     if result.returncode != 0 or not dest.is_file():
         reason = (result.stderr.strip().splitlines() or ["unknown error"])[-1]
         raise MediaError(f"Could not read {source.name}: {reason}")
     stream = re.search(r"Audio: [^\n]*?(\d+) Hz, ([^,\n]+)", result.stderr)
-    rate = int(stream.group(1)) if stream else WORK_RATE
+    rate = int(stream.group(1)) if stream else work_rate
     layout = stream.group(2).strip() if stream else "stereo"
     # older ffmpeg builds print "1 channels" where newer ones print "mono"
     channels = 1 if layout == "mono" or layout.startswith("1 channel") else 2

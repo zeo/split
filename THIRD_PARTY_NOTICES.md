@@ -22,6 +22,7 @@ None of these files ship with Split. Each one downloads the first time a task ne
 | BS-RoFormer SW | unknown | unknown | https://github.com/nomadkaraoke/python-audio-separator |
 | HT Demucs | Alexandre Défossez | MIT | https://github.com/adefossez/demucs |
 | SC-Former Small | Roman Solovyev (ZFTurbo) | MIT | https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/tag/v1.0.24 |
+| SubRoformer Base | ArchiMickey | MIT | https://github.com/ArchiMickey/SubRoformer |
 | DrumSep 5-stem | aufr33 and jarredou | not stated | https://huggingface.co/noblebarkrr/mvsepless_resources |
 | De-reverb | anvuew | GPL-3.0 | https://huggingface.co/anvuew/dereverb_bs_roformer |
 | De-reverb, less aggressive | anvuew | GPL-3.0 | https://huggingface.co/anvuew/dereverb_mel_band_roformer |
@@ -38,6 +39,7 @@ BS-RoFormer SW is reported to be extracted from Apple Logic Pro. Its original up
 | PyTorch with CUDA 13.0 runtime | 2.13.0 | BSD-3-Clause and others; CUDA libraries under the NVIDIA CUDA EULA | https://github.com/pytorch/pytorch |
 | audio-separator | 0.48.0 | MIT | https://github.com/nomadkaraoke/python-audio-separator |
 | SC-Former Small architecture | 1ad1194 | MIT; notice in `split/_scformer.py` | https://github.com/ZFTurbo/Music-Source-Separation-Training/blob/1ad1194b6f99aa367087e2ea9102d304cc46517b/models/scnet_roformer/scnet_roformer.py |
+| SubRoformer Base architecture | f17924d | MIT; notice in `split/_subroformer/__init__.py` | https://github.com/ZFTurbo/Music-Source-Separation-Training/tree/f17924ddb1817cdbae6353706708c4518dd7cd14/models/sub_roformer |
 | diffq-fixed | 0.2.4 | CC-BY-NC-4.0 | https://pypi.org/project/diffq-fixed |
 | pywebview | 6.2.1 | BSD-3-Clause | https://github.com/r0x0r/pywebview |
 | pythonnet | 3.2.1 | MIT | https://github.com/pythonnet/pythonnet |

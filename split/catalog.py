@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 
 HF = "https://huggingface.co"
+DEFAULT_WORK_RATE = 44100
 FORMATS = ("wav", "flac", "mp3")
 
 
@@ -18,6 +19,16 @@ class WeightFile:
 
 # every weight file split may download, pinned to the bytes that were tested
 _PINS: dict[str, tuple[str, int, str]] = {
+    "sub_roformer_base_4stem.ckpt": (
+        "https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.23/sub_roformer_base_4stem.ckpt",
+        207439223,
+        "30dfa5fe92e2884cff47ea8c51ae25529c52b66f4cd0ab4f8b9bc77fc9342beb",
+    ),
+    "subroformer_base_4stem.yaml": (
+        "https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.23/subroformer_base_4stem.yaml",
+        2664,
+        "10093109dad36c120235b0b9791163417415c3b9ef9a1f73de183595b39b12ee",
+    ),
     "scformer_fp16_musdb_moises_sdr_9.3759.ckpt": (
         "https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.24/scformer_fp16_musdb_moises_sdr_9.3759.ckpt",
         40268927,
@@ -238,6 +249,7 @@ class Model:
     source: str
     scores: dict[str, float] = field(default_factory=dict)
     note: str = ""
+    work_rate: int = DEFAULT_WORK_RATE
 
     @property
     def load_name(self) -> str:
@@ -439,6 +451,18 @@ _MODELS = [
         "MIT",
         "https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/tag/v1.0.24",
         note="MUSDB18HQ + MoisesDB weights. Upstream reports 9.38 dB average SDR on MUSDB18HQ.",
+    ),
+    Model(
+        "subroformer-base",
+        "SubRoformer Base",
+        "ArchiMickey",
+        "subroformer",
+        _files("sub_roformer_base_4stem.ckpt", "subroformer_base_4stem.yaml"),
+        {s: s for s in ("vocals", "bass", "drums", "other")},
+        "MIT",
+        "https://github.com/ArchiMickey/SubRoformer",
+        note="Native 48 kHz. MSST reports 10.42 dB average SDR on MUSDB18-HQ; GPU advised.",
+        work_rate=48000,
     ),
     Model(
         "drumsep-5",
@@ -716,6 +740,12 @@ TASKS: dict[str, Task] = {
                     "Compact",
                     "SC-Former Small: a 40 MB download",
                     (_one("scformer-small"),),
+                ),
+                Tier(
+                    "subroformer",
+                    "SubRoformer",
+                    "SubRoformer Base: native 48 kHz, GPU recommended",
+                    (_one("subroformer-base"),),
                 ),
             ),
         ),
