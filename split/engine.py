@@ -31,9 +31,9 @@ SHORTER_CHUNKS = "Ran with shorter chunks to fit in GPU memory"
 # a job writes float intermediates per model stem, so leave slack beyond the estimate
 SPARE = 256 << 20
 AVERAGE_FRAMES = 1 << 16
-DEEP_HOP = 1024
-DEEP_FRAMES = 512 * DEEP_HOP
-DEEP_MIN_FRAMES = 30 * media.WORK_RATE  # avoid chunk setup on short clips
+SPECTRAL_HOP = 1024
+SPECTRAL_FRAMES = 512 * SPECTRAL_HOP
+SPECTRAL_MIN_FRAMES = 30 * media.WORK_RATE  # avoid chunk setup on short clips
 
 
 class _Bar:
@@ -312,7 +312,7 @@ def _average_stem(sources: list[Path], dest: Path, ensembler) -> None:
         partial.replace(dest)
 
 
-def _deep_block(tracks, left: int, right: int, ensembler):
+def _spectral_block(tracks, left: int, right: int, ensembler):
     import numpy as np
 
     waves = []
@@ -320,15 +320,15 @@ def _deep_block(tracks, left: int, right: int, ensembler):
         if left:
             track.seek(min(left, track.frames))
         waves.append(np.ascontiguousarray(track.read(right - left, dtype="float32", always_2d=True).T))
-    # Deep selects each channel independently; only hold one channel's spectra at a time.
+    # Both UVR modes select each channel independently; only hold one channel's spectra at a time.
     channels = [ensembler.ensemble([wave[i : i + 1] for wave in waves]).T for i in range(2)]
     del waves
     # Interleave once so soundfile can write a contiguous slice directly.
     return np.concatenate(channels, axis=1)
 
 
-def _deep_stereo(sources: list[Path], dest: Path, ensembler) -> bool:
-    """Bound the spectrograms for long, stereo Deep blends. Otherwise use the whole-track path."""
+def _spectral_stereo(sources: list[Path], dest: Path, ensembler) -> bool:
+    """Bound the spectrograms for long stereo Clear Cut and Deep Extraction blends."""
     import soundfile as sf
 
     with ExitStack() as staging:
@@ -340,7 +340,7 @@ def _deep_stereo(sources: list[Path], dest: Path, ensembler) -> bool:
                     return False
                 tracks.append(track)
             length = max(track.frames for track in tracks)
-            if length < DEEP_MIN_FRAMES:
+            if length < SPECTRAL_MIN_FRAMES:
                 return False
             folder = staging.enter_context(TemporaryDirectory(dir=dest.parent))
             partial = Path(folder) / dest.name
@@ -350,13 +350,13 @@ def _deep_stereo(sources: list[Path], dest: Path, ensembler) -> bool:
 
             # UVR uses centered 2048-sample windows at a 1024-sample hop. Stay on that grid
             # and include one extra hop at each edge for analysis and overlap-add.
-            for start in range(0, length, DEEP_FRAMES):
-                left = max(0, start - DEEP_HOP)
-                right = min(length, start + DEEP_FRAMES + DEEP_HOP)
+            for start in range(0, length, SPECTRAL_FRAMES):
+                left = max(0, start - SPECTRAL_HOP)
+                right = min(length, start + SPECTRAL_FRAMES + SPECTRAL_HOP)
                 # Preserve the inverse transform's own handling of the partial final hop.
                 offset = start - left
-                stop = None if right == length else offset + DEEP_FRAMES
-                output.write(_deep_block(tracks, left, right, ensembler)[offset:stop])
+                stop = None if right == length else offset + SPECTRAL_FRAMES
+                output.write(_spectral_block(tracks, left, right, ensembler)[offset:stop])
                 if right == length:
                     break
         partial.replace(dest)
@@ -622,9 +622,9 @@ class Runner:
                 _average_stem([result[stem] for result in results], path, ensembler)
                 merged[stem] = path
                 continue
-            if step.algorithm == "uvr_max_spec":
+            if step.algorithm in ("uvr_min_spec", "uvr_max_spec"):
                 path = out / f"{stem}.wav"
-                if _deep_stereo([result[stem] for result in results], path, ensembler):
+                if _spectral_stereo([result[stem] for result in results], path, ensembler):
                     merged[stem] = path
                     continue
             path = out / f"{stem}.wav"

@@ -436,28 +436,28 @@ def test_failed_balanced_blend_does_not_replace_a_complete_stem(tmp_path, monkey
     assert dest.read_bytes() == b"previous"
 
 
+@pytest.mark.parametrize("algorithm", ["uvr_min_spec", "uvr_max_spec"])
 @pytest.mark.parametrize(
-    ("algorithm", "channels", "frames", "bounded"),
+    ("channels", "frames", "bounded"),
     [
-        ("uvr_max_spec", 2, 24575, False),
-        ("uvr_max_spec", 2, 24576, True),
-        ("uvr_max_spec", 2, 24577, True),
-        ("uvr_max_spec", 2, 24593, True),
-        ("uvr_max_spec", 2, 25600, True),
-        ("uvr_max_spec", 2, 8192, False),
-        ("uvr_max_spec", 1, 24593, False),
-        ("uvr_max_spec", 4, 24593, False),
-        ("uvr_min_spec", 2, 24593, False),
+        (2, 24575, False),
+        (2, 24576, True),
+        (2, 24577, True),
+        (2, 24593, True),
+        (2, 25600, True),
+        (2, 8192, False),
+        (1, 24593, False),
+        (4, 24593, False),
     ],
 )
-def test_deep_stereo_matches_whole_track_at_seams(
+def test_spectral_stereo_matches_whole_track_at_seams(
     tmp_path, monkeypatch, algorithm, channels, frames, bounded
 ):
     from audio_separator.separator.ensembler import Ensembler
 
-    size = 8 * engine.DEEP_HOP
-    monkeypatch.setattr(engine, "DEEP_FRAMES", size)
-    monkeypatch.setattr(engine, "DEEP_MIN_FRAMES", 3 * size)
+    size = 8 * engine.SPECTRAL_HOP
+    monkeypatch.setattr(engine, "SPECTRAL_FRAMES", size)
+    monkeypatch.setattr(engine, "SPECTRAL_MIN_FRAMES", 3 * size)
     rng = np.random.default_rng(42)
     lengths = (frames, min(frames, size + 27), 11)
     waves = [rng.uniform(-1, 1, (n, channels)).astype(np.float32) for n in lengths]
@@ -479,7 +479,7 @@ def test_deep_stereo_matches_whole_track_at_seams(
         merged = engine.Runner._combine(None, step, members, tmp_path / "out")
     assert widths
     if bounded:
-        assert all(0 < width <= size + 2 * engine.DEEP_HOP for width in widths)
+        assert all(0 < width <= size + 2 * engine.SPECTRAL_HOP for width in widths)
     else:
         assert len(widths) == len(waves)
     actual, rate = sf.read(merged["vocals"], dtype="float32", always_2d=True)
@@ -489,12 +489,12 @@ def test_deep_stereo_matches_whole_track_at_seams(
 
 
 @pytest.mark.parametrize(("frames", "sizes"), [(34, [16, 18]), (39, [16, 16, 7])])
-def test_deep_writes_contiguous_blocks_without_retaining_channels(tmp_path, monkeypatch, frames, sizes):
+def test_spectral_writes_contiguous_blocks_without_retaining_channels(tmp_path, monkeypatch, frames, sizes):
     import weakref
 
-    monkeypatch.setattr(engine, "DEEP_HOP", 2)
-    monkeypatch.setattr(engine, "DEEP_FRAMES", 16)
-    monkeypatch.setattr(engine, "DEEP_MIN_FRAMES", 32)
+    monkeypatch.setattr(engine, "SPECTRAL_HOP", 2)
+    monkeypatch.setattr(engine, "SPECTRAL_FRAMES", 16)
+    monkeypatch.setattr(engine, "SPECTRAL_MIN_FRAMES", 32)
     samples = np.random.default_rng(42).standard_normal((frames, 2), dtype=np.float32)
     members = write_members(tmp_path, [samples, samples[:11]])
     channels = []
@@ -516,16 +516,17 @@ def test_deep_writes_contiguous_blocks_without_retaining_channels(tmp_path, monk
 
     monkeypatch.setattr(sf.SoundFile, "write", observe)
     dest = tmp_path / "out.wav"
-    assert engine._deep_stereo([member["vocals"] for member in members], dest, Copy())
+    assert engine._spectral_stereo([member["vocals"] for member in members], dest, Copy())
     actual, rate = sf.read(dest, dtype="float32")
     assert len(channels) == 2 * len(sizes) and writes == sizes
     assert rate == 44100 and actual.tobytes() == samples.tobytes()
 
 
-def test_deep_blend_discards_partial_output_on_failure(tmp_path, monkeypatch):
-    size = 8 * engine.DEEP_HOP
-    monkeypatch.setattr(engine, "DEEP_FRAMES", size)
-    monkeypatch.setattr(engine, "DEEP_MIN_FRAMES", 3 * size)
+@pytest.mark.parametrize("algorithm", ["uvr_min_spec", "uvr_max_spec"])
+def test_spectral_blend_discards_partial_output_on_failure(tmp_path, monkeypatch, algorithm):
+    size = 8 * engine.SPECTRAL_HOP
+    monkeypatch.setattr(engine, "SPECTRAL_FRAMES", size)
+    monkeypatch.setattr(engine, "SPECTRAL_MIN_FRAMES", 3 * size)
     write = sf.SoundFile.write
 
     def fail_on_second(self, data):
@@ -539,7 +540,7 @@ def test_deep_blend_discards_partial_output_on_failure(tmp_path, monkeypatch):
     dest.write_bytes(b"previous")
     members = write_members(tmp_path, [np.zeros((3 * size, 2), np.float32)] * 2)
     monkeypatch.setattr(sf.SoundFile, "write", fail_on_second)
-    step = Step(("a", "b"), {"vocals": "vocals"}, algorithm="uvr_max_spec")
+    step = Step(("a", "b"), {"vocals": "vocals"}, algorithm=algorithm)
     with pytest.raises(OSError, match="second block"):
         engine.Runner._combine(None, step, members, out)
     assert list(out.iterdir()) == [dest]
