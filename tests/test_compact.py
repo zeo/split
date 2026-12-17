@@ -1,11 +1,13 @@
 """Compare compact streaming overlap with the upstream whole-track accumulation."""
 
+import shutil
+
 import pytest
 import soundfile as sf
 import torch
 import torch.nn.functional as F
 
-from split import catalog, compact, media, subroformer
+from split import catalog, compact, engine, media, subroformer
 
 
 def test_compact_is_opt_in():
@@ -84,3 +86,101 @@ def test_config_does_not_allow_python_objects():
     assert compact.yaml.load("!!python/tuple [1, 2]", Loader=compact.SafeConfig) == [1, 2]
     with pytest.raises(compact.yaml.YAMLError):
         compact.yaml.load("!!python/name:builtins.open ''", Loader=compact.SafeConfig)
+
+
+@pytest.mark.parametrize("overlap,rate", [(2, 44100), (4, 48000)])
+@pytest.mark.parametrize("stems", [{"drums"}, {"bass", "other"}])
+def test_subset_writes_exact_full_model_outputs(tmp_path, overlap, rate, stems):
+    audio = torch.rand(2, 241, generator=torch.Generator().manual_seed(7))
+    src = tmp_path / "source.wav"
+    sf.write(src, audio.T.contiguous().numpy(), rate, subtype="FLOAT")
+    full, partial = tmp_path / "full", tmp_path / "partial"
+    full.mkdir()
+    partial.mkdir()
+    model, device = MockModel(), torch.device("cpu")
+    full_progress, partial_progress = [], []
+    options = {"width": 40, "overlap": overlap, "rate": rate}
+    expected = compact.separate(model, src, full, device, full_progress.append, **options)
+    actual = compact.separate(model, src, partial, device, partial_progress.append, stems=stems, **options)
+    assert actual.keys() == stems
+    assert {p.stem for p in partial.iterdir()} == stems
+    assert full_progress == partial_progress
+    for stem in stems:
+        samples, actual_rate = sf.read(actual[stem], dtype="float32")
+        reference_samples, expected_rate = sf.read(expected[stem], dtype="float32")
+        assert actual_rate == expected_rate == rate
+        assert torch.equal(torch.from_numpy(samples), torch.from_numpy(reference_samples))
+
+
+def test_subset_keeps_joint_finiteness_check(tmp_path):
+    class BadModel(MockModel):
+        def forward(self, audio):
+            result = super().forward(audio)
+            result[:, 3] = float("nan")
+            return result
+
+    src = tmp_path / "source.wav"
+    sf.write(src, torch.zeros(21, 2).numpy(), media.WORK_RATE, subtype="FLOAT")
+    with pytest.raises(RuntimeError, match="non-finite"):
+        compact.separate(
+            BadModel(), src, tmp_path, torch.device("cpu"), lambda _: None, width=40, stems={"vocals"}
+        )
+
+
+@pytest.mark.parametrize("tier", ["compact", "subroformer"])
+def test_subset_scratch_budget_saves_only_unwritten_stems(tier):
+    recipe = catalog.plan("band4", tier)
+    step = recipe[0]
+    model = catalog.MODELS[step.models[0]]
+    (base,) = catalog.plan("band4", "fast")
+    wanted = ["vocals"]
+    assert engine._streaming_stems(model, step, engine._needed_stems(step, (), wanted)) == {"vocals"}
+    downstream = catalog.Step(("karaoke-anvuew",), {"lead": "lead"}, "drums")
+    assert engine._streaming_stems(model, step, engine._needed_stems(step, (downstream,), wanted)) == {
+        "vocals",
+        "drums",
+    }
+    assert engine._streaming_stems(catalog.MODELS[base.models[0]], base, {"vocals"}) is None
+    with_subset = engine.work_bytes(recipe, wanted, 60, 48000, 2, work_rate=model.work_rate)
+    without = engine.work_bytes((base,), wanted, 60, 48000, 2, work_rate=model.work_rate)
+    assert without - with_subset == 3 * model.work_rate * 2 * 4 * 60
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is not installed")
+@pytest.mark.parametrize("tier", ["compact", "subroformer"])
+def test_worker_preserves_requested_stems_and_preview(tmp_path, monkeypatch, tier):
+    runner = engine.Runner.__new__(engine.Runner)
+    runner.device = {"kind": "cpu"}
+    monkeypatch.setattr(runner, "_ensure_weights", lambda *_: None)
+    monkeypatch.setattr(compact, "load_model", lambda *_: MockModel())
+    monkeypatch.setattr(subroformer, "load_model", lambda *_: MockModel())
+    original_separate = compact.separate
+
+    def small_windows(*args, **kwargs):
+        return original_separate(*args, **(kwargs | {"width": 40}))
+
+    monkeypatch.setattr(compact, "separate", small_windows)
+    source = tmp_path / "source.wav"
+    sf.write(source, torch.linspace(-0.2, 0.2, 441).numpy(), media.WORK_RATE, subtype="FLOAT")
+    scan = media.waveform_gain
+
+    def check_model_outputs(inputs):
+        assert {file.stem for file in (tmp_path / "work" / "step0").glob("*/*.wav")} == {"drums"}
+        return scan(inputs)
+
+    monkeypatch.setattr(media, "waveform_gain", check_model_outputs)
+    result = runner.separate(
+        {
+            "job_dir": str(tmp_path),
+            "source": str(source),
+            "task": "band4",
+            "tier": tier,
+            "stems": ["drums"],
+            "format": "wav",
+        },
+        lambda **_: None,
+    )
+    assert result["outputs"] == {"drums": "drums.wav"}
+    assert sf.info(tmp_path / "drums.wav").channels == 1
+    assert {file.stem for file in (tmp_path / "peaks").iterdir()} == {"drums", "original"}
+    assert not (tmp_path / "work").exists()

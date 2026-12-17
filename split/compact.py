@@ -80,9 +80,11 @@ def separate(
     width: int = WIDTH,
     overlap: int = 2,
     rate: int = media.WORK_RATE,
+    stems: set[str] | None = None,
 ) -> dict[str, Path]:
     """Use model-specific overlap and linear crossfades, one chunk at a time."""
-    paths = {stem: out / f"{stem}.wav" for stem in STEMS}
+    selected = tuple((index, stem) for index, stem in enumerate(STEMS) if stems is None or stem in stems)
+    paths = {stem: out / f"{stem}.wav" for _, stem in selected}
     hop = width // overlap
     fade = width // 10
     size = len(STEMS)
@@ -128,7 +130,9 @@ def separate(
                 block = sums[..., left:right] / counter[left:right]
                 if not torch.isfinite(block).all():
                     raise RuntimeError("The separator produced non-finite audio")
-                for writer, stem in zip(writers, block, strict=True):
+                # Keep the same joint finite check even for stems the user does not export.
+                samples = block if stems is None else (block[index] for index, _ in selected)
+                for writer, stem in zip(writers, samples, strict=True):
                     writer.write(stem.T.contiguous().numpy())
                 progress((offset + right - border) / length)
 

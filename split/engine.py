@@ -34,6 +34,7 @@ AVERAGE_FRAMES = 1 << 16
 SPECTRAL_HOP = 1024
 SPECTRAL_FRAMES = 512 * SPECTRAL_HOP
 SPECTRAL_MIN_FRAMES = 30 * media.WORK_RATE  # avoid chunk setup on short clips
+_STREAMING_ARCHES = {"scformer", "subroformer"}
 
 
 class _Bar:
@@ -220,6 +221,20 @@ def _free_gpu() -> None:
         torch.cuda.empty_cache()
 
 
+def _needed_stems(step: Step, later: tuple[Step, ...], wanted: list[str]) -> set[str]:
+    needed = {stem for stem, final in step.outputs.items() if final in wanted}
+    needed.update(s.input for s in later)
+    return needed
+
+
+def _streaming_stems(model: Model, step: Step, needed: set[str]) -> set[str] | None:
+    if model.arch not in _STREAMING_ARCHES or step.keep:
+        return None
+    outputs = set(model.stems.values())
+    selected = outputs & needed
+    return selected if selected and selected != outputs else None
+
+
 def work_bytes(
     recipe: tuple[Step, ...],
     wanted: list[str],
@@ -231,7 +246,13 @@ def work_bytes(
 ) -> int:
     """Disk a job needs at its peak: float wavs for every model stem plus the encoded outputs."""
     float_second = work_rate * 2 * 4
-    model_stems = sum(len(MODELS[m].stems) for step in recipe for m in step.models)
+    model_stems = 0
+    for index, step in enumerate(recipe):
+        needed = _needed_stems(step, recipe[index + 1 :], wanted)
+        for model_id in step.models:
+            model = MODELS[model_id]
+            selected = _streaming_stems(model, step, needed)
+            model_stems += len(model.stems) if selected is None else len(selected)
     averaged = sum(len(step.outputs) for step in recipe if len(step.models) > 1)
     floats = float_second * (1 + model_stems + averaged + len(wanted))
     encoded = rate * channels * 4 * (len(wanted) + 1)
@@ -451,10 +472,16 @@ class Runner:
         return separator
 
     def _run_model(
-        self, model: Model, source: Path, out: Path, report: Callable[[float], None]
+        self,
+        model: Model,
+        source: Path,
+        out: Path,
+        report: Callable[[float], None],
+        *,
+        stems: set[str] | None = None,
     ) -> dict[str, Path]:
         out.mkdir(parents=True, exist_ok=True)
-        if model.arch in ("scformer", "subroformer"):
+        if model.arch in _STREAMING_ARCHES:
             import torch
 
             from . import compact
@@ -474,9 +501,10 @@ class Runner:
                     width=subroformer.WIDTH,
                     overlap=subroformer.OVERLAP,
                     rate=subroformer.WORK_RATE,
+                    stems=stems,
                 )
             network = compact.load_model(checkpoint, config, device)
-            return compact.separate(network, source, out, device, report)
+            return compact.separate(network, source, out, device, report, stems=stems)
         separator = self._load(model, out)
         _Bar.sink = report
         try:
@@ -558,6 +586,8 @@ class Runner:
         for step_index, step in enumerate(recipe):
             step_dir = work / f"step{step_index}"
             results = []
+            # Keep downstream inputs even when the user isn't exporting them.
+            needed = _needed_stems(step, recipe[step_index + 1 :], wanted)
             for model_id in step.models:
                 model = MODELS[model_id]
                 run_index += 1
@@ -569,23 +599,20 @@ class Runner:
                 label = f"Separating with {model.label}{position}"
                 progress("separate", label, 0.0, 0.0)
                 out = step_dir / model.id
+                selected = _streaming_stems(model, step, needed)
+                run_options = {"stems": selected} if selected is not None else {}
                 results.append(
                     self._run_model(
                         model,
                         available[step.input],
                         out,
                         lambda f, lab=label: progress("separate", lab, f, f),
+                        **run_options,
                     )
                 )
                 done += 1
-            if len(results) > 1 or step.keep:
-                # A later model can use a stem that isn't itself exported (e.g. vocals for lead/back).
-                needed = {stem for stem, final in step.outputs.items() if final in wanted}
-                needed.update(later.input for later in recipe[step_index + 1 :])
-                if not step.keep:
-                    results = [
-                        {key: path for key, path in result.items() if key in needed} for result in results
-                    ]
+            if len(results) > 1 and not step.keep:
+                results = [{key: path for key, path in result.items() if key in needed} for result in results]
             merged = self._combine(step, results, work / f"blend{step_index}")
             if len(results) > 1:
                 # The blend now owns every stem used downstream. Retire only our scratch directory,
