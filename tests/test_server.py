@@ -4,7 +4,7 @@ import json
 import threading
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import aclosing
+from contextlib import ExitStack, aclosing
 from pathlib import Path
 from tempfile import SpooledTemporaryFile
 from unittest.mock import AsyncMock
@@ -14,6 +14,8 @@ import numpy as np
 import pytest
 import soundfile as sf
 from conftest import wait_for
+from starlette import formparsers
+from starlette.datastructures import FormData, UploadFile
 from starlette.testclient import TestClient
 
 from split import server
@@ -742,6 +744,90 @@ def test_interrupted_upload_does_not_leave_partial_audio(tmp_path, existing):
     if existing:
         assert dest.read_bytes() == b"earlier take"
     assert list(tmp_path.iterdir()) == ([dest] if existing else [])
+
+
+def test_exclusive_upload_never_replaces_an_existing_file(tmp_path):
+    dest = tmp_path / "existing.wav"
+    dest.write_bytes(b"earlier take")
+    with pytest.raises(FileExistsError):
+        server._save_upload(io.BytesIO(b"new"), dest, exclusive=True)
+    assert dest.read_bytes() == b"earlier take"
+
+
+@pytest.fixture
+def make_spool():
+    with ExitStack() as stack:
+
+        def make(**kwargs):
+            return stack.enter_context(SpooledTemporaryFile(**kwargs))
+
+        yield make
+
+
+@pytest.mark.parametrize("task", ["vocals", "invalid"])
+def test_multipart_closes_used_and_unused_spools_before_returning(client, make_spool, monkeypatch, task):
+    opened = []
+
+    def track(**kwargs):
+        spool = make_spool(**kwargs)
+        opened.append(spool)
+        return spool
+
+    monkeypatch.setattr(formparsers, "SpooledTemporaryFile", track)
+    files = [("files", ("song.wav", b"song")), ("ignored", ("extra.wav", b"x" * (1 << 21)))]
+    response = authed(client, "POST", "/api/jobs", data={"task": task}, files=files)
+    assert response.status_code == (200 if task == "vocals" else 400)
+    assert len(opened) == 2 and all(spool.closed for spool in opened)
+
+
+@pytest.mark.parametrize("fail_copy", [False, True])
+def test_cancelled_upload_keeps_only_queued_files(make_jobs, make_spool, monkeypatch, fail_copy):
+    jobs = make_jobs()
+    monkeypatch.setattr(jobs, "start", lambda: None)
+    files = [make_spool(max_size=1) for _ in range(3)]
+    for i, file in enumerate(files):
+        file.write(f"take {i}".encode())
+        file.seek(0)
+    uploads = [("files", UploadFile(file, filename=f"{i}.wav")) for i, file in enumerate(files)]
+    request = AsyncMock()
+    request.headers = {"content-type": "multipart/form-data"}
+    request.form.return_value = FormData([("task", "vocals"), *uploads])
+
+    async def cancel_second(endpoint):
+        loop = asyncio.get_running_loop()
+        started, resume = asyncio.Event(), threading.Event()
+        readings, active = [], []
+        copy = server.paths.copy_audio
+
+        def pause(source, dest):
+            readings.append(source)
+            if source is files[1]:
+                loop.call_soon_threadsafe(started.set)
+                assert resume.wait(5)
+                active.append(not source.closed)
+                if fail_copy:
+                    raise OSError("disk full")
+            copy(source, dest)
+
+        monkeypatch.setattr(server.paths, "copy_audio", pause)
+        task = asyncio.create_task(endpoint(request, receipt=True))
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            task.cancel()
+            await asyncio.sleep(0)
+        finally:
+            resume.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert readings == files[:2] and active == [True]
+
+    with TestClient(create_app(jobs=jobs, token=TOKEN), base_url="http://127.0.0.1") as client:
+        route = next(r for r in client.app.routes if r.path == "/api/jobs" and "POST" in r.methods)
+        asyncio.run(cancel_second(route.endpoint))
+        assert all(file.closed for file in files)
+        [first] = jobs.list()
+        [uploaded] = (jobs.root / "uploads").iterdir()
+        assert uploaded == Path(first["source"]) and uploaded.read_bytes() == b"take 0"
 
 
 def test_failed_second_upload_leaves_no_unowned_file(client, monkeypatch):

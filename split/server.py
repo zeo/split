@@ -25,7 +25,7 @@ from zlib import crc32
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
-from starlette.datastructures import Headers, MutableHeaders
+from starlette.datastructures import FormData, Headers, MutableHeaders, UploadFile
 from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -184,7 +184,7 @@ def _validate(spec: dict) -> dict:
     }
 
 
-def _save_upload(upload, dest: Path, previous=None) -> None:
+def _save_upload(upload, dest: Path, previous=None, *, exclusive: bool = False) -> None:
     # The form holds all multipart spools until the batch returns. Release only
     # the previous, already queued file here, off the event loop, before copying more.
     if previous is not upload and isinstance(previous, SpooledTemporaryFile):
@@ -196,6 +196,8 @@ def _save_upload(upload, dest: Path, previous=None) -> None:
     try:
         output = dest.open("xb")
     except FileExistsError:
+        if exclusive:
+            raise
         with TemporaryDirectory(dir=dest.parent) as folder:
             partial = Path(folder) / "upload"
             with partial.open("xb") as staged:
@@ -538,6 +540,25 @@ def create_app(
 
         if request.headers.get("content-type", "").startswith("multipart/form-data"):
             form = await request.form()
+            stopped = threading.Event()
+            # One worker owns the spools through copying and queueing. A cancelled
+            # request must not close a file that the worker is still reading.
+            batch = asyncio.get_running_loop().run_in_executor(None, submit_uploads, form, enqueue, stopped)
+            try:
+                await asyncio.shield(batch)
+            except asyncio.CancelledError:
+                stopped.set()
+                # Even a second cancellation must not leave a late copy error unobserved.
+                await asyncio.shield(asyncio.gather(batch, return_exceptions=True))
+                raise
+        else:
+            await asyncio.to_thread(submit_paths, await _body(request), enqueue)
+        if receipt:
+            return {"first_id": created[0], "count": len(created)}
+        return {"jobs": created}
+
+    def submit_uploads(form: FormData, enqueue, stopped: threading.Event) -> None:
+        try:
             spec = _validate(
                 {key: form.get(key) for key in ("task", "tier", "stems", "format", "mode")}
                 | {key: form.get(key) in ("1", "true", "on") for key in ("isolate", "lead_back")}
@@ -548,18 +569,25 @@ def create_app(
             inbox = store().root / "uploads"
             inbox.mkdir(exist_ok=True)
             for index, upload in enumerate(uploads):
+                if stopped.is_set():
+                    return
                 # only a plain extension survives, so a crafted name cannot reach an ntfs stream or a device
                 suffix = Path(upload.filename or "").suffix.lower()
                 dest = inbox / f"{uuid.uuid4().hex}{suffix if _SUFFIX.fullmatch(suffix) else ''}"
                 previous = uploads[index - 1].file if index else None
-                await asyncio.to_thread(_save_upload, upload.file, dest, previous)
                 name = safe_name(Path(upload.filename or "audio").stem)
+                _save_upload(upload.file, dest, previous, exclusive=True)
+                if stopped.is_set():
+                    # Only this file is unowned. Never disturb jobs already in the queue.
+                    dest.unlink(missing_ok=True)
+                    return
                 enqueue({**spec, "name": name}, upload=dest)
-        else:
-            await asyncio.to_thread(submit_paths, await _body(request), enqueue)
-        if receipt:
-            return {"first_id": created[0], "count": len(created)}
-        return {"jobs": created}
+        finally:
+            # Release the last spool and any rejected or unvisited uploads too.
+            for _, item in form.multi_items():
+                if isinstance(item, UploadFile) and not item.file.closed:
+                    with suppress(OSError):
+                        item.file.close()
 
     def submit_paths(body: dict, enqueue) -> None:
         spec = _validate(body)
