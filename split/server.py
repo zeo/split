@@ -25,7 +25,7 @@ from zlib import crc32
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
-from starlette.datastructures import MutableHeaders
+from starlette.datastructures import Headers, MutableHeaders
 from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -44,9 +44,17 @@ _UNSAFE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 _SUFFIX = re.compile(r"\.[a-z0-9]{1,8}")
 # the mixer's faders top out at +6 dB
 MAX_MIX_GAIN = 2.0
+_DOWNLOAD_BLOCK = 256 * 1024
 
 
-class _MixdownResponse(FileResponse):
+class _DownloadResponse(FileResponse):
+    async def __call__(self, scope, receive, send):
+        # Amortise worker hand-offs for whole files. Keep the smaller reads on ranges.
+        self.chunk_size = FileResponse.chunk_size if "range" in Headers(scope=scope) else _DOWNLOAD_BLOCK
+        await super().__call__(scope, receive, send)
+
+
+class _MixdownResponse(_DownloadResponse):
     def __init__(self, path: Path, *, workspace: TemporaryDirectory, **kwargs):
         super().__init__(path, **kwargs)
         self.workspace = workspace
@@ -78,17 +86,6 @@ class _PreviewResponse(FileResponse):
             if not end or int(end) > last:
                 headers["range"] = f"bytes={start}-{last}"
         await super().__call__(scope, receive, send)
-
-
-def _track_response(request: Request, path: Path, *, preview: bool, **kwargs) -> FileResponse:
-    if preview:
-        return _PreviewResponse(path, **kwargs)
-    response = FileResponse(path, **kwargs)
-    # A buffered preview fetches the whole track. Amortise the worker hand-off
-    # per read, but keep the smaller chunks for seeks and streamed playback.
-    if "range" not in request.headers:
-        response.chunk_size = 256 * 1024
-    return response
 
 
 # Query flags parse as they did under FastAPI's pydantic validation.
@@ -214,7 +211,7 @@ def _save_upload(upload, dest: Path, previous=None) -> None:
         raise
 
 
-_ZIP_BLOCK = 256 * 1024
+_ZIP_BLOCK = 512 * 1024
 
 
 class _ZipPlan:
@@ -292,7 +289,7 @@ def _stamp(path: Path):
 
 def _zip_stems(partial: Path | _ZipPlan, job_dir: Path, job: dict) -> None:
     # ZipFile.write uses fresh 8 KiB chunks. Reuse one larger block across every stem.
-    block = memoryview(bytearray(_ZIP_BLOCK if isinstance(partial, _ZipPlan) else 1 << 14))
+    block = memoryview(bytearray(_DOWNLOAD_BLOCK))
     with zipfile.ZipFile(partial, "w", zipfile.ZIP_STORED) as archive:
         for stem, name in job["outputs"].items():
             path = job_dir / name
@@ -642,14 +639,11 @@ def create_app(
         return {"deleted": job_id}
 
     @route("GET", "/api/jobs/{job_id}/stems/{stem}")
-    def get_stem(
-        job_id: str, stem: str, request: Request, download: bool = False, preview: bool = False
-    ) -> FileResponse:
+    def get_stem(job_id: str, stem: str, download: bool = False, preview: bool = False) -> FileResponse:
         job, path = output(job_id, stem)
-        return _track_response(
-            request,
+        response = _PreviewResponse if preview and not download else _DownloadResponse
+        return response(
             path,
-            preview=preview and not download,
             media_type=media.MEDIA_TYPES[job["format"]],
             filename=f"{job['name']} - {stem}.{job['format']}",
             content_disposition_type="attachment" if download else "inline",
@@ -700,8 +694,9 @@ def create_app(
         return path
 
     @route("GET", "/api/jobs/{job_id}/original")
-    def get_original(job_id: str, request: Request, preview: bool = False) -> FileResponse:
-        return _track_response(request, original(job_id), preview=preview, media_type="audio/flac")
+    def get_original(job_id: str, preview: bool = False) -> FileResponse:
+        response = _PreviewResponse if preview else _DownloadResponse
+        return response(original(job_id), media_type="audio/flac")
 
     @route("GET", "/api/jobs/{job_id}/peaks/{stem}")
     def get_peaks(job_id: str, stem: str, request: Request) -> Response:
@@ -738,7 +733,9 @@ def create_app(
             raise HTTPException(404, "Stems are not ready")
         folder = store().job_dir(job_id)
         target = folder / "stems.zip"
-        response = FileResponse(target, media_type="application/zip", filename=f"{job['name']} - stems.zip")
+        response = _DownloadResponse(
+            target, media_type="application/zip", filename=f"{job['name']} - stems.zip"
+        )
         if stream and "range" not in request.headers:
             with _zip_lock(target):
                 if not target.is_file():

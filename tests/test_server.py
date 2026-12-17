@@ -966,16 +966,7 @@ def test_waveform_read_keeps_file_headers_ranges_and_live_contents(client, tmp_p
     assert client.get(url).status_code == 404
 
 
-@pytest.mark.parametrize("lane", ["stems/vocals", "original"])
-def test_only_whole_tracks_use_larger_reads(client, tmp_path, monkeypatch, lane):
-    body = {"paths": [str(song_in(tmp_path, "song.wav"))], "task": "vocals"}
-    created = authed(client, "POST", "/api/jobs", json=body).json()
-    job = wait_for(client.jobs, created["jobs"][0]["id"])
-    filename = job["original"] if lane == "original" else job["outputs"]["vocals"]
-    block = 256 * 1024
-    contents = bytes(range(256)) * (2 * block // 256) + b"tail"
-    (client.jobs.job_dir(job["id"]) / filename).write_bytes(contents)
-    url = f"/api/jobs/{job['id']}/{lane}"
+def _observe_file_chunks(monkeypatch):
     chunks = []
     serve = server.FileResponse.__call__
 
@@ -988,6 +979,20 @@ def test_only_whole_tracks_use_larger_reads(client, tmp_path, monkeypatch, lane)
         await serve(response, scope, receive, record)
 
     monkeypatch.setattr(server.FileResponse, "__call__", observe)
+    return chunks
+
+
+@pytest.mark.parametrize("lane", ["stems/vocals", "original"])
+def test_only_whole_tracks_use_larger_reads(client, tmp_path, monkeypatch, lane):
+    body = {"paths": [str(song_in(tmp_path, "song.wav"))], "task": "vocals"}
+    created = authed(client, "POST", "/api/jobs", json=body).json()
+    job = wait_for(client.jobs, created["jobs"][0]["id"])
+    filename = job["original"] if lane == "original" else job["outputs"]["vocals"]
+    block = 256 * 1024
+    contents = bytes(range(256)) * (2 * block // 256) + b"tail"
+    (client.jobs.job_dir(job["id"]) / filename).write_bytes(contents)
+    url = f"/api/jobs/{job['id']}/{lane}"
+    chunks = _observe_file_chunks(monkeypatch)
     full = client.get(url)
     assert full.content == contents
     assert chunks == [block, block, 4]
@@ -999,6 +1004,23 @@ def test_only_whole_tracks_use_larger_reads(client, tmp_path, monkeypatch, lane)
     preview = client.get(url + "?preview=true")
     assert preview.content == contents and preview.headers == full.headers
     assert max(chunks) == server.FileResponse.chunk_size
+
+
+@pytest.mark.parametrize("path", ["zip", "mixdown?gains=vocals:1"])
+def test_zip_and_mixdown_downloads_keep_ranges_small(client, tmp_path, monkeypatch, path):
+    spec = {"paths": [str(song_in(tmp_path, "song.wav"))], "task": "vocals"}
+    job = wait_for(client.jobs, authed(client, "POST", "/api/jobs", json=spec).json()["jobs"][0]["id"])
+    folder = client.jobs.job_dir(job["id"])
+    sf.write(folder / job["outputs"]["vocals"], np.zeros((100000, 2)), 44100, subtype="FLOAT")
+    url = f"/api/jobs/{job['id']}/{path}"
+    chunks = _observe_file_chunks(monkeypatch)
+    full = client.get(url)
+    assert full.status_code == 200 and max(chunks) == 256 * 1024
+    chunks.clear()
+    part = client.get(url, headers={"Range": "bytes=17-"})
+    assert part.status_code == 206 and part.content == full.content[17:]
+    assert max(chunks) == server.FileResponse.chunk_size
+    assert not list(folder.glob("mix.*"))
 
 
 @pytest.mark.parametrize("lane", ["stems/vocals", "original"])
