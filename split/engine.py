@@ -517,6 +517,7 @@ class Runner:
         finals: dict[str, list[Path]] = {}
         run_index = 0
         for step_index, step in enumerate(recipe):
+            step_dir = work / f"step{step_index}"
             results = []
             for model_id in step.models:
                 model = MODELS[model_id]
@@ -528,7 +529,7 @@ class Runner:
                 position = f" ({run_index}/{runs})" if runs > 1 else ""
                 label = f"Separating with {model.label}{position}"
                 progress("separate", label, 0.0, 0.0)
-                out = work / f"step{step_index}" / model.id
+                out = step_dir / model.id
                 results.append(
                     self._run_model(
                         model,
@@ -546,9 +547,13 @@ class Runner:
                     results = [
                         {key: path for key, path in result.items() if key in needed} for result in results
                     ]
-            merged = self._combine(step, results, work / f"step{step_index}" / "combined")
+            merged = self._combine(step, results, work / f"blend{step_index}")
+            if len(results) > 1:
+                # The blend now owns every stem used downstream. Retire only our scratch directory,
+                # never a path returned by the separator. Single-model steps still use their files.
+                shutil.rmtree(step_dir, ignore_errors=True)
             if step.keep:
-                merged = keep_residue(step, merged, work / f"step{step_index}" / "kept", needed)
+                merged = keep_residue(step, merged, step_dir / "kept", needed)
             available.update(merged)
             for stem, final in step.outputs.items():
                 if final in wanted:

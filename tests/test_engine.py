@@ -148,6 +148,37 @@ def test_ultra_blends_only_exports_and_later_inputs(monkeypatch, tmp_path, wante
 
 
 @needs_ffmpeg
+def test_ultra_retires_model_files_before_the_next_step_and_encoding(monkeypatch, tmp_path):
+    runner = fake_runner(monkeypatch)
+    run, scan = runner._run_model, engine.media.waveform_gain
+    folders = []
+    # A model may also return an absolute path outside its scratch folder.
+    external = song(tmp_path / "external.wav", channels=2, rate=44100, seconds=0.25)
+
+    def model(info, source, out, report):
+        if len(folders) == 3:
+            assert source.is_file() and all(not folder.exists() for folder in folders)
+        result = run(info, source, out, report)
+        if not folders:
+            result["instrumental"] = external
+        folders.append(out)
+        return result
+
+    def before_encode(inputs):
+        assert len(folders) == 6 and all(not folder.exists() for folder in folders)
+        assert all(wav.is_file() for wav in inputs.values())
+        return scan(inputs)
+
+    monkeypatch.setattr(runner, "_run_model", model)
+    monkeypatch.setattr(engine.media, "waveform_gain", before_encode)
+    stems = ["instrumental", "lead", "back"]
+    song_in = song(tmp_path / "in.wav", channels=2, rate=44100, seconds=0.25)
+    folder, result, _ = separate(runner, tmp_path, song_in, "vocals", "ultra", stems, lead_back=True)
+    assert list(result["outputs"]) == stems
+    assert external.is_file() and not (folder / "work").exists()
+
+
+@needs_ffmpeg
 @pytest.mark.parametrize(
     ("task", "options"), [("vocals", {"lead_back": True}), ("dereverb", {"isolate": True})]
 )
