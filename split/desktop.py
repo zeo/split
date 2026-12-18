@@ -169,6 +169,48 @@ def _trim_working_set(processes: tuple[int, ...] = ()) -> None:
             kernel32.CloseHandle(handle)
 
 
+def _view_processes() -> tuple[int, ...]:
+    """Every webview2 process under this one: its browser process and the children it starts."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Entry(ctypes.Structure):  # PROCESSENTRY32W
+        _fields_ = [
+            ("size", wintypes.DWORD),
+            ("usage", wintypes.DWORD),
+            ("pid", wintypes.DWORD),
+            ("heap", ctypes.c_size_t),
+            ("module", wintypes.DWORD),
+            ("threads", wintypes.DWORD),
+            ("parent", wintypes.DWORD),
+            ("priority", wintypes.LONG),
+            ("flags", wintypes.DWORD),
+            ("exe", wintypes.WCHAR * 260),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.CreateToolhelp32Snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
+    walk = (wintypes.HANDLE, ctypes.POINTER(Entry))
+    kernel32.Process32FirstW.argtypes = kernel32.Process32NextW.argtypes = walk
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    snapshot = kernel32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+    entry, children = Entry(size=ctypes.sizeof(Entry)), {}
+    more = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+    while more:
+        if entry.exe.lower() == "msedgewebview2.exe":
+            children.setdefault(entry.parent, []).append(entry.pid)
+        more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+    kernel32.CloseHandle(snapshot)
+    # popping each parent once also ends the walk if a recycled pid makes a loop
+    views, parents = [], [os.getpid()]
+    while parents:
+        found = children.pop(parents.pop(), [])
+        views += found
+        parents += found
+    return tuple(views)
+
+
 # no new request for this long: the window is open but unused
 QUIET_SECONDS = 30.0
 
@@ -193,7 +235,11 @@ def _trim_when_quiet(app, trim=_trim_working_set, delay: float = QUIET_SECONDS):
 VIEW_SETTLE_SECONDS = 5.0
 
 
-def _lighten_when_idle(form, view, trim=_trim_working_set):
+def _trim_view() -> None:
+    _trim_working_set(_view_processes())
+
+
+def _lighten_when_idle(form, view, trim=_trim_view):
     """Ask webview2 for its low memory target while minimized or resting; returns the page's rest switch.
 
     Once the window has been quiet for a few seconds, this process and every webview2
@@ -209,20 +255,11 @@ def _lighten_when_idle(form, view, trim=_trim_working_set):
     low = minimized = resting = False
     pending = None
 
-    def processes() -> tuple[int, ...]:
-        core = view.CoreWebView2
-        if core is None:
-            return ()
-        try:
-            return tuple(info.ProcessId for info in core.Environment.GetProcessInfos())
-        except NotImplementedException:
-            return ()
-
     def trim_later() -> None:
         nonlocal pending
         if pending is not None:
             pending.cancel()
-        pending = threading.Timer(VIEW_SETTLE_SECONDS, trim, (processes(),))
+        pending = threading.Timer(VIEW_SETTLE_SECONDS, trim)
         pending.daemon = True
         pending.start()
 

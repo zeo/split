@@ -45,6 +45,25 @@ def wait_for(check, label, timeout=90):
         time.sleep(0.25)
 
 
+def trim_access():
+    """How many WebView2 processes the app finds to trim, and the error for each it cannot open."""
+    import ctypes
+
+    from split.desktop import _view_processes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
+    views, refused = _view_processes(), {}
+    for pid in views:
+        handle = kernel32.OpenProcess(0x0200, False, pid)  # PROCESS_SET_QUOTA
+        if handle:
+            kernel32.CloseHandle(handle)
+        else:
+            refused[pid] = ctypes.get_last_error()
+    return f"{len(views)} WebView2 processes to trim, refused {refused or 'none'}"
+
+
 def exercise(window, supervisor, tone, record):
     from split.desktop import _hand_off
 
@@ -173,6 +192,8 @@ def desktop_run(pipe, home, trial=None):
             pipe.send((os.getpid(), window.native.Handle.ToInt64(), phase, epoch_ms, offset))
             if not pipe.poll(60) or not pipe.recv():
                 raise RuntimeError(f"No sampler acknowledgement: {phase}")
+            if phase.endswith("-minimized"):
+                print(f"{phase}: {trim_access()}", flush=True)
             if phase in {"closed", "burst", "settled"}:
                 stats = window.evaluate_js("window.previewStats()")
                 print(f"{phase} preview lifecycle: {stats}", flush=True)
