@@ -45,23 +45,84 @@ def wait_for(check, label, timeout=90):
         time.sleep(0.25)
 
 
-def trim_access():
-    """How many WebView2 processes the app finds to trim, and the error for each it cannot open."""
-    import ctypes
+def view_trim_probe():
+    """What each way of emptying a WebView2 process's working set returns, and what it leaves.
 
-    from split.desktop import _view_processes
+    Runs after the last minimized sample, so the trims it makes never reach a sampled phase
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    class Counters(ctypes.Structure):  # PROCESS_MEMORY_COUNTERS
+        _fields_ = [("cb", wintypes.DWORD), ("faults", wintypes.DWORD)] + [
+            (name, ctypes.c_size_t)
+            for name in ("peak", "ws", "qpp", "qp", "qnpp", "qnp", "pagefile", "peakpagefile")
+        ]
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.OpenProcess.restype = ctypes.c_void_p
-    kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
-    views, refused = _view_processes(), {}
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.SetProcessWorkingSetSize.argtypes = (wintypes.HANDLE, ctypes.c_size_t, ctypes.c_size_t)
+    kernel32.K32EmptyWorkingSet.argtypes = (wintypes.HANDLE,)
+    kernel32.K32GetProcessMemoryInfo.argtypes = (wintypes.HANDLE, ctypes.POINTER(Counters), wintypes.DWORD)
+    kernel32.IsProcessInJob.argtypes = (wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL))
+    size, flag = ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(wintypes.DWORD)
+    kernel32.GetProcessWorkingSetSizeEx.argtypes = (wintypes.HANDLE, size, size, flag)
+
+    def call(function, *args):
+        return f"{bool(function(*args))}/{ctypes.get_last_error()}"
+
+    def resident(handle):
+        counters = Counters(cb=ctypes.sizeof(Counters))
+        if not kernel32.K32GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+            return f"error {ctypes.get_last_error()}"
+        return f"{counters.ws / 2**20:.1f}"
+
+    listing = subprocess.run(
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-Command",
+            "Get-CimInstance Win32_Process | Where-Object Name -eq 'msedgewebview2.exe' | "
+            "ForEach-Object { '{0} {1}' -f $_.ProcessId, $_.ParentProcessId }",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    children = {}
+    for pid, parent in zip(map(int, listing[::2]), map(int, listing[1::2]), strict=True):
+        children.setdefault(parent, []).append(pid)
+    views, parents = [], [os.getpid()]
+    while parents:
+        found = children.pop(parents.pop(), [])
+        views += found
+        parents += found
+    everything = ctypes.c_size_t(-1)
+    lines = []
     for pid in views:
-        handle = kernel32.OpenProcess(0x0200, False, pid)  # PROCESS_SET_QUOTA
-        if handle:
-            kernel32.CloseHandle(handle)
-        else:
-            refused[pid] = ctypes.get_last_error()
-    return f"{len(views)} WebView2 processes to trim, refused {refused or 'none'}"
+        handle = kernel32.OpenProcess(0x1000 | 0x0200, False, pid)  # QUERY_LIMITED_INFORMATION, SET_QUOTA
+        if not handle:
+            lines.append(f"{pid} open refused {ctypes.get_last_error()}")
+            continue
+        jobbed, low, high, flags = wintypes.BOOL(), ctypes.c_size_t(), ctypes.c_size_t(), wintypes.DWORD()
+        job = call(kernel32.IsProcessInJob, handle, None, ctypes.byref(jobbed))
+        bounds = (ctypes.byref(low), ctypes.byref(high), ctypes.byref(flags))
+        limits = call(kernel32.GetProcessWorkingSetSizeEx, handle, *bounds)
+        before = resident(handle)
+        sized = call(kernel32.SetProcessWorkingSetSize, handle, everything, everything)
+        after_size = resident(handle)
+        emptied = call(kernel32.K32EmptyWorkingSet, handle)
+        after_empty = resident(handle)
+        time.sleep(2)
+        lines.append(
+            f"{pid} job {job} in {bool(jobbed.value)}; limits {limits} min {low.value} max {high.value} "
+            f"flags {flags.value}; ws MiB {before}, SetProcessWorkingSetSize {sized} -> {after_size}, "
+            f"EmptyWorkingSet {emptied} -> {after_empty}, 2 s later {resident(handle)}"
+        )
+        kernel32.CloseHandle(handle)
+    return "\n".join(lines)
 
 
 def exercise(window, supervisor, tone, record):
@@ -192,8 +253,8 @@ def desktop_run(pipe, home, trial=None):
             pipe.send((os.getpid(), window.native.Handle.ToInt64(), phase, epoch_ms, offset))
             if not pipe.poll(60) or not pipe.recv():
                 raise RuntimeError(f"No sampler acknowledgement: {phase}")
-            if phase.endswith("-minimized"):
-                print(f"{phase}: {trim_access()}", flush=True)
+            if phase == "settled-minimized":
+                print(f"{phase} WebView2 trims:\n{view_trim_probe()}", flush=True)
             if phase in {"closed", "burst", "settled"}:
                 stats = window.evaluate_js("window.previewStats()")
                 print(f"{phase} preview lifecycle: {stats}", flush=True)

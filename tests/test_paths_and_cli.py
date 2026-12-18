@@ -468,28 +468,6 @@ def test_minimized_or_resting_window_asks_webview2_for_its_low_memory_target(mon
     assert trims == ["minimized", "minimized", "normal", "minimized"]
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="reads the windows process list")
-def test_webview2_processes_are_found_under_the_app(tmp_path):
-    import os
-    import shutil
-    import time
-
-    # renamed copies of cmd stand in for the browser process and one child; ping is not webview2
-    view = tmp_path / "msedgewebview2.exe"
-    shutil.copy(Path(os.environ["SYSTEMROOT"], "System32", "cmd.exe"), view)
-    env = {**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"}
-    child = "msedgewebview2.exe /d /c ping -n 30 127.0.0.1 >nul"
-    browser = subprocess.Popen([view, "/d", "/c", child], env=env)
-    try:
-        deadline = time.monotonic() + 15
-        while len(found := desktop._view_processes()) < 2 and time.monotonic() < deadline:
-            time.sleep(0.1)
-        assert len(found) == 2 and found[0] == browser.pid
-    finally:
-        subprocess.run(["taskkill", "/t", "/f", "/pid", str(browser.pid)], capture_output=True)
-        browser.wait(10)
-
-
 def test_bridge_passes_the_page_rest_to_the_window_once_shown():
     bridge = desktop.Bridge()
     bridge.rest(True)
