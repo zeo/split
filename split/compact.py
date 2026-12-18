@@ -11,7 +11,7 @@ import torch
 import torch.nn.functional as F
 import yaml
 
-from . import media
+from . import media, weights
 
 # The upstream checkpoint/config pair is matched to stereo 44.1 kHz.
 STEMS = ("vocals", "bass", "drums", "other")
@@ -39,10 +39,19 @@ def load_model(checkpoint: Path, config: Path, device: torch.device) -> torch.nn
         or cfg["training"].get("target_instrument") is not None
     ):
         raise RuntimeError("Unexpected SC-Former configuration")
-    model = SCNetRoformer(**cfg["model"])
-    state = torch.load(checkpoint, weights_only=True, map_location="cpu")
-    model.load_state_dict(state, strict=True)
-    del state
+    return load_checkpoint(SCNetRoformer(**cfg["model"]), checkpoint, device)
+
+
+def load_checkpoint(model: torch.nn.Module, checkpoint: Path, device: torch.device) -> torch.nn.Module:
+    # These pinned archives use torch's ZIP format. Use a file-backed view
+    # rather than making an anonymous copy before copying into model tensors.
+    # Don't keep the mapped storage around after loading or upload it to CUDA.
+    with weights.keep_checkpoint(checkpoint) as mapped:
+        state = torch.load(checkpoint, weights_only=True, map_location="cpu", mmap=mapped)
+        try:
+            model.load_state_dict(state, strict=True)
+        finally:
+            del state
     return model.eval().to(device)
 
 

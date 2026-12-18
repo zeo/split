@@ -1,13 +1,16 @@
 """Compare compact streaming overlap with the upstream whole-track accumulation."""
 
+import errno
+import json
 import shutil
+from contextlib import contextmanager
 
 import pytest
 import soundfile as sf
 import torch
 import torch.nn.functional as F
 
-from split import catalog, compact, engine, media, subroformer
+from split import _scformer, catalog, compact, engine, media, subroformer, weights
 
 
 def test_compact_is_opt_in():
@@ -19,6 +22,76 @@ def test_compact_is_opt_in():
     (native,) = catalog.plan("band4", "subroformer")
     assert set(native.outputs) == set(compact.STEMS)
     assert catalog.MODELS[native.models[0]].work_rate == subroformer.WORK_RATE
+
+
+@pytest.mark.parametrize("backend", [compact, subroformer])
+@pytest.mark.parametrize("lock_allowed", [True, False])
+def test_checkpoint_maps_only_until_weights_are_copied(tmp_path, monkeypatch, backend, lock_allowed):
+    checkpoint, config = tmp_path / "weights.ckpt", tmp_path / "config.yaml"
+    rate = media.WORK_RATE if backend is compact else subroformer.WORK_RATE
+    overlap = 2 if backend is compact else subroformer.OVERLAP
+    config.write_text(
+        json.dumps(
+            {
+                "audio": {"sample_rate": rate, "num_channels": 2, "chunk_size": backend.WIDTH},
+                "inference": {"chunk_size": backend.WIDTH, "num_overlap": overlap},
+                "training": {"instruments": compact.STEMS},
+                "model": {
+                    "audio_channels": 2,
+                    "sample_rate": rate,
+                    "analysis_type": "stft",
+                    "attn_backend": "torch",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    weight = torch.tensor([[0.5, -0.25]], dtype=torch.float16)
+    bias = torch.tensor([0.75], dtype=torch.float16)
+    torch.save({"weight": weight, "bias": bias}, checkpoint)
+    held = False
+    claim = weights._claim
+    load = torch.load
+
+    @contextmanager
+    def track_claim(path):
+        nonlocal held
+        assert path == checkpoint
+        if not lock_allowed:
+            raise OSError(errno.EROFS, "read-only model directory")
+        with claim(path):
+            held = True
+            try:
+                yield
+            finally:
+                held = False
+
+    def track_load(path, **kwargs):
+        assert held == lock_allowed and path == checkpoint
+        assert kwargs == {"weights_only": True, "map_location": "cpu", "mmap": lock_allowed}
+        return load(path, **kwargs)
+
+    class Linear(torch.nn.Linear):
+        def load_state_dict(self, state_dict, **kwargs):
+            assert held == lock_allowed and kwargs == {"strict": True}
+            return super().load_state_dict(state_dict, **kwargs)
+
+    monkeypatch.setattr(weights, "_claim", track_claim)
+    monkeypatch.setattr(torch, "load", track_load)
+    monkeypatch.setattr(_scformer, "SCNetRoformer", lambda **_: Linear(2, 1))
+    monkeypatch.setattr(subroformer, "SBRoformer", lambda **_: Linear(2, 1))
+    model = backend.load_model(checkpoint, config, torch.device("cpu"))
+    checkpoint.unlink()  # In particular, Windows must not retain an open mapping.
+    assert not held and not model.training
+    torch.testing.assert_close(model.weight, weight.float(), rtol=0, atol=0)
+    torch.testing.assert_close(model.bias, bias.float(), rtol=0, atol=0)
+    torch.testing.assert_close(model(torch.tensor([[1.0, 2.0]])), bias.float().view(1, 1))
+
+    torch.save({"weight": weight}, checkpoint)
+    with pytest.raises(RuntimeError, match="Missing key"):
+        backend.load_model(checkpoint, config, torch.device("cpu"))
+    checkpoint.unlink()
+    assert not held
 
 
 def test_decode_keeps_source_shape_at_other_work_rate(tmp_path):

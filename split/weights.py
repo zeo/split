@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import http.client
 import json
@@ -13,7 +14,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from . import paths
@@ -122,6 +123,22 @@ def _claim(path: Path) -> Iterator[None]:
                 yield
             finally:
                 fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+@contextmanager
+def keep_checkpoint(path: Path) -> Iterator[bool]:
+    """Protect a mapped checkpoint from file changes made by Split."""
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(_claim(path))
+        except OSError as exc:
+            # Advanced setups can have readable weights in a read-only directory.
+            # In that case keep the old non-mapped load, still weights-only.
+            if exc.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
+                raise
+            yield False
+        else:
+            yield True
 
 
 def _kept_names() -> set[str]:

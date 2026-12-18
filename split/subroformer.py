@@ -31,8 +31,4 @@ def load_model(checkpoint: Path, config: Path, device: torch.device) -> torch.nn
         or model_cfg.get("dsp_backend", "dsp") != "dsp"
     ):
         raise RuntimeError("Unexpected SubRoformer configuration")
-    model = SBRoformer(**model_cfg)
-    state = torch.load(checkpoint, weights_only=True, map_location="cpu")
-    model.load_state_dict(state, strict=True)
-    del state
-    return model.eval().to(device)
+    return compact.load_checkpoint(SBRoformer(**model_cfg), checkpoint, device)
