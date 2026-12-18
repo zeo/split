@@ -386,9 +386,14 @@ def test_minimized_or_resting_window_asks_webview2_for_its_low_memory_target(mon
             self.append(handler)
             return self
 
+    class Environment:
+        def GetProcessInfos(self):
+            return [SimpleNamespace(ProcessId=pid) for pid in (11, 12)]
+
     class Core:
         def __init__(self, supported=True):
             self.supported, self.levels = supported, []
+            self.Environment = Environment()
 
         def __setattr__(self, name, value):
             if name != "MemoryUsageTargetLevel":
@@ -396,6 +401,29 @@ def test_minimized_or_resting_window_asks_webview2_for_its_low_memory_target(mon
             if not self.supported:
                 raise NotImplementedException
             self.levels.append(value)
+
+    timers = []
+
+    class Timer:
+        def __init__(self, delay, action, args):
+            self.delay, self.action, self.args = delay, action, args
+            self.daemon = self.started = self.cancelled = False
+            timers.append(self)
+
+        def start(self):
+            self.started = True
+
+        def cancel(self):
+            self.cancelled = True
+
+    def waiting():
+        return [t.args for t in timers if t.started and not t.cancelled]
+
+    def fire():
+        for timer in timers:
+            if timer.started and not timer.cancelled:
+                timer.cancelled = True
+                timer.action(*timer.args)
 
     form, view = SimpleNamespace(Resize=Event(), WindowState="normal"), SimpleNamespace(CoreWebView2=None)
 
@@ -405,27 +433,44 @@ def test_minimized_or_resting_window_asks_webview2_for_its_low_memory_target(mon
             handler(form, None)
 
     monkeypatch.setattr(desktop, "_on_ui", lambda form, action: action())
+    monkeypatch.setattr(desktop.threading, "Timer", Timer)
     trims = []
-    rest = desktop._lighten_when_idle(form, view, trim=lambda: trims.append(form.WindowState))
-    # the webview is not ready yet: nothing to set, but the process is still trimmed
+    rest = desktop._lighten_when_idle(form, view, trim=trims.append)
+    # the webview is not ready yet: nothing to set, but the process is still trimmed once it settles
     to("minimized")
-    assert trims == ["minimized"]
+    assert [(t.delay, t.daemon) for t in timers] == [(desktop.VIEW_SETTLE_SECONDS, True)] and not trims
+    fire()
+    assert trims == [()]
     view.CoreWebView2 = core = Core()
     for state in ("normal", "minimized", "minimized", "maximized", "normal", "minimized", "normal"):
         to(state)
     assert core.levels == ["low", "normal", "low", "normal"]
+    # coming back before the window settles leaves everything resident
+    assert not waiting()
     # a rest overlapping a minimize keeps the low target until both have ended
     for step in (lambda: rest(True), lambda: to("minimized"), lambda: to("normal"), lambda: rest(False)):
         step()
     assert core.levels == ["low", "normal", "low", "normal", "low", "normal"]
     rest(False)
-    assert len(core.levels) == 6
-    view.CoreWebView2 = Core(supported=False)
+    assert len(core.levels) == 6 and not waiting()
+    # the minimize after a rest starts the wait again, so the trim follows the page hiding
+    rest(True)
     to("minimized")
+    rest(False)
+    assert waiting() == [((11, 12),)]
+    fire()
     to("normal")
     rest(True)
-    # once per minimize, even where the runtime has no memory target
-    assert trims == ["minimized"] * 5
+    rest(True)
+    fire()
+    assert trims == [(), (11, 12), (11, 12)]
+    rest(False)
+    view.CoreWebView2 = Core(supported=False)
+    to("minimized")
+    fire()
+    to("normal")
+    # once per quiet spell, even where the runtime has no memory target
+    assert trims == [(), (11, 12), (11, 12), (11, 12)]
 
 
 def test_bridge_passes_the_page_rest_to_the_window_once_shown():

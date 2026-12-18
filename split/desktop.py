@@ -147,7 +147,7 @@ def _follow_cursor(hwnd: int, edge: str, minimum: tuple[int, int]) -> None:
 LAUNCH_SETTLE_SECONDS = 5.0
 
 
-def _trim_working_set() -> None:
+def _trim_working_set(processes: tuple[int, ...] = ()) -> None:
     # startup-only pages (imports, clr jit, window setup) otherwise stay resident until memory
     # runs low; the commit charge is unchanged and pages still in use fault back in
     import ctypes
@@ -155,9 +155,18 @@ def _trim_working_set() -> None:
 
     kernel32 = ctypes.WinDLL("kernel32")
     kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
     kernel32.SetProcessWorkingSetSize.argtypes = (wintypes.HANDLE, ctypes.c_size_t, ctypes.c_size_t)
     everything = ctypes.c_size_t(-1)
     kernel32.SetProcessWorkingSetSize(kernel32.GetCurrentProcess(), everything, everything)
+    for pid in processes:
+        # a process that has exited in the meantime, or refuses, is skipped
+        handle = kernel32.OpenProcess(0x0200, False, pid)  # PROCESS_SET_QUOTA
+        if handle:
+            kernel32.SetProcessWorkingSetSize(handle, everything, everything)
+            kernel32.CloseHandle(handle)
 
 
 # no new request for this long: the window is open but unused
@@ -179,8 +188,18 @@ def _trim_when_quiet(app, trim=_trim_working_set, delay: float = QUIET_SECONDS):
     return quiet
 
 
+# long enough for the work webview2 does as the page hides or its target drops, which
+# faults trimmed pages straight back in
+VIEW_SETTLE_SECONDS = 5.0
+
+
 def _lighten_when_idle(form, view, trim=_trim_working_set):
-    """Ask webview2 for its low memory target while minimized or resting; returns the page's rest switch."""
+    """Ask webview2 for its low memory target while minimized or resting; returns the page's rest switch.
+
+    Once the window has been quiet for a few seconds, this process and every webview2
+    process are also trimmed: the low target reaches only the renderer, and hiding the
+    page on minimize faults pages back into it
+    """
     # the form's own Resize runs on the ui thread in order, unlike pywebview's threaded
     # minimized and restored events; webview2 does not go back to normal by itself
     from Microsoft.Web.WebView2.Core import CoreWebView2MemoryUsageTargetLevel as Level
@@ -188,10 +207,31 @@ def _lighten_when_idle(form, view, trim=_trim_working_set):
     from System.Windows.Forms import FormWindowState
 
     low = minimized = resting = False
+    pending = None
+
+    def processes() -> tuple[int, ...]:
+        core = view.CoreWebView2
+        if core is None:
+            return ()
+        try:
+            return tuple(info.ProcessId for info in core.Environment.GetProcessInfos())
+        except NotImplementedException:
+            return ()
+
+    def trim_later() -> None:
+        nonlocal pending
+        if pending is not None:
+            pending.cancel()
+        pending = threading.Timer(VIEW_SETTLE_SECONDS, trim, (processes(),))
+        pending.daemon = True
+        pending.start()
 
     def settle() -> None:
-        nonlocal low
+        nonlocal low, pending
         quiet = minimized or resting
+        if not quiet and pending is not None:
+            pending.cancel()
+            pending = None
         core = view.CoreWebView2
         if quiet == low or core is None:
             return
@@ -206,12 +246,14 @@ def _lighten_when_idle(form, view, trim=_trim_working_set):
         nonlocal minimized
         now = form.WindowState == FormWindowState.Minimized
         if now and not minimized:
-            trim()
+            trim_later()
         minimized = now
         settle()
 
     def rest(on: bool) -> None:
         nonlocal resting
+        if on and not resting and not minimized:
+            trim_later()
         resting = on
         settle()
 
