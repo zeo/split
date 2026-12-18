@@ -315,7 +315,21 @@ def keep_residue(
     return {**merged, **kept}
 
 
-def _average_stem(sources: list[Path], dest: Path, ensembler) -> None:
+def _average_equal_finite(waves, accumulator, np):
+    frames = max(map(len, waves))
+    mixed = accumulator[:frames]
+    mixed.fill(0)
+    # The upstream averages weight each input by 1.0, add in float64, and
+    # store the sum in float32 after each member. Cast the final quotient
+    # back to float32 here, as writing the float WAV would do anyway.
+    for wave in waves:
+        target = mixed[: len(wave)]
+        np.add(target, wave, out=target, dtype="float64")
+    np.divide(mixed, len(waves), out=mixed, dtype="float64")
+    return mixed
+
+
+def _average_stem(sources: list[Path], dest: Path, ensembler, *, equal_weights: bool = False) -> None:
     """Average corresponding samples in bounded blocks, padding shorter members with silence."""
     import numpy as np
     import soundfile as sf
@@ -332,13 +346,20 @@ def _average_stem(sources: list[Path], dest: Path, ensembler) -> None:
                 (track, np.empty((min(track.frames, AVERAGE_FRAMES), track.channels), dtype="float32"))
                 for track in tracks
             ]
+            accumulator = None
+            if equal_weights and all(track.channels == channels for track in tracks):
+                accumulator = np.empty((max(len(buffer) for _, buffer in readers), channels), dtype="float32")
             while True:
-                # Keep every member in the average, even after EOF: the ensembler pads with silence.
-                waves = [track.read(AVERAGE_FRAMES, out=buffer).T for track, buffer in readers]
-                combined = ensembler.ensemble(waves)
+                # Keep every member in the average, even after EOF: shorter inputs contribute silence.
+                waves = [track.read(AVERAGE_FRAMES, out=buffer) for track, buffer in readers]
+                if accumulator is not None and all(np.isfinite(wave).all() for wave in waves):
+                    combined = _average_equal_finite(waves, accumulator, np)
+                else:
+                    # Preserve the library's NaN payloads, shape checks and weighted fallback.
+                    combined = ensembler.ensemble([wave.T for wave in waves]).T
                 if not combined.size:
                     break
-                output.write(combined.T)
+                output.write(combined)
                 del combined  # Do not keep the previous output during the next blend.
         partial.replace(dest)
 
@@ -691,7 +712,7 @@ class Runner:
         for stem in results[0]:
             if step.algorithm == "avg_wave":
                 path = out / f"{stem}.wav"
-                _average_stem([result[stem] for result in results], path, ensembler)
+                _average_stem([result[stem] for result in results], path, ensembler, equal_weights=True)
                 merged[stem] = path
                 continue
             if step.algorithm in ("uvr_min_spec", "uvr_max_spec"):

@@ -397,14 +397,15 @@ def test_balanced_ensemble_streams_the_same_samples_across_unequal_tails(tmp_pat
     waves = [rng.uniform(-1, 1, (n, channels)).astype(np.float32) for n in sizes]
     step = Step(("a", "b", "c"), {"vocals": "vocals"})
     whole = Ensembler(logging.getLogger("test")).ensemble([np.ascontiguousarray(w.T) for w in waves])
-    original = Ensembler.ensemble
+    read = sf.SoundFile.read
     widths = []
 
-    def track(self, blocks):
-        widths.append(max(block.shape[1] for block in blocks))
-        return original(self, blocks)
+    def track(self, frames=-1, *args, **kwargs):
+        if kwargs.get("out") is not None:
+            widths.append(frames)
+        return read(self, frames, *args, **kwargs)
 
-    monkeypatch.setattr(Ensembler, "ensemble", track)
+    monkeypatch.setattr(sf.SoundFile, "read", track)
     merged = engine.Runner._combine(None, step, write_members(tmp_path, waves), tmp_path / "out")
     actual, rate = sf.read(merged["vocals"], dtype="float32", always_2d=True)
     assert rate == 44100
@@ -444,18 +445,50 @@ def test_average_reuses_one_buffer_per_track_and_consumes_borrowed_output(tmp_pa
     assert actual.tobytes() == inputs[0].tobytes()
 
 
-def test_failed_balanced_blend_does_not_replace_a_complete_stem(tmp_path, monkeypatch):
+@pytest.mark.parametrize("channels", [1, 2])
+def test_equal_average_keeps_float32_rounding_and_nan_payloads(tmp_path, monkeypatch, channels):
     from audio_separator.separator.ensembler import Ensembler
 
     monkeypatch.setattr(engine, "AVERAGE_FRAMES", 8)
+    rng = np.random.default_rng(42)
+    # Include subnormal floats and both signs of zero alongside normal values.
+    waves = [rng.integers(0, 0x7F800000, (n, channels), dtype=np.uint32) for n in (19, 13, 3, 0)]
+    waves[0][0] = 0x80000000
+    waves[0][1] = 0x80000001
+    waves[0][10] = 0x7FC01234
+    waves[1][10] = 0x7FC05678
+    members = write_members(tmp_path, [wave.view(np.float32) for wave in waves])
+    paths = [m["vocals"] for m in members]
+    ensembler = Ensembler(logging.getLogger("test"), algorithm="avg_wave")
+    expected = tmp_path / "expected.wav"
+    engine._average_stem(paths, expected, ensembler)
+
+    fallback = []
     original = Ensembler.ensemble
 
-    def fail_on_tail(self, blocks):
-        if blocks[0].shape[1] < 8:
-            raise OSError("second block failed")
-        return original(self, blocks)
+    def trace(self, parts):
+        fallback.append(tuple(part.shape[1] for part in parts))
+        return original(self, parts)
 
-    monkeypatch.setattr(Ensembler, "ensemble", fail_on_tail)
+    monkeypatch.setattr(Ensembler, "ensemble", trace)
+    step = Step(("a", "b", "c", "d"), {"vocals": "vocals"})
+    actual = engine.Runner._combine(None, step, members, tmp_path / "actual")["vocals"]
+    assert fallback == [(8, 5, 0, 0)]
+    a, _ = sf.read(actual, dtype="float32", always_2d=True)
+    b, _ = sf.read(expected, dtype="float32", always_2d=True)
+    assert a.tobytes() == b.tobytes()
+
+
+def test_failed_balanced_blend_does_not_replace_a_complete_stem(tmp_path, monkeypatch):
+    monkeypatch.setattr(engine, "AVERAGE_FRAMES", 8)
+    read = sf.SoundFile.read
+
+    def fail_on_tail(self, frames=-1, *args, **kwargs):
+        if kwargs.get("out") is not None and self.tell() == 8:
+            raise OSError("second block failed")
+        return read(self, frames, *args, **kwargs)
+
+    monkeypatch.setattr(sf.SoundFile, "read", fail_on_tail)
     out = tmp_path / "out"
     out.mkdir()
     dest = out / "vocals.wav"
