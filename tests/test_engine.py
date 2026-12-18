@@ -726,7 +726,7 @@ def test_preview_is_not_published_if_its_encode_fails(tmp_path, monkeypatch):
     source = song(tmp_path / "in.wav", seconds=0.1)
     job = tmp_path / "job"
 
-    def fail(*args):
+    def fail(*args, **kwargs):
         assert not (job / "peaks" / "vocals.json").exists()
         raise engine.media.MediaError("encode failed")
 
@@ -735,3 +735,27 @@ def test_preview_is_not_published_if_its_encode_fails(tmp_path, monkeypatch):
     with pytest.raises(engine.media.MediaError, match="encode failed"):
         separate(runner, tmp_path, source, "vocals", "best", ["vocals"], original=False)
     assert not (job / "peaks" / "vocals.json").exists()
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("keep_original", [False, True])
+def test_export_caps_filters_only_for_concurrent_graphs(monkeypatch, tmp_path, keep_original):
+    runner = fake_runner(monkeypatch)
+    calls = []
+    ffmpeg = engine.media._ffmpeg
+
+    def track(*args):
+        calls.append(args)
+        return ffmpeg(*args)
+
+    monkeypatch.setattr(engine.media, "_ffmpeg", track)
+    source = song(tmp_path / "in.wav", seconds=0.1)
+    _, result, _ = separate(runner, tmp_path, source, "vocals", "best", ["vocals"], original=keep_original)
+    assert list(result["outputs"]) == ["vocals"]
+    # Decoding keeps the ordinary command, even when the exports run concurrently.
+    assert calls[0][:2] == ("-i", source)
+    exports = calls[1:]
+    assert len(exports) == (2 if keep_original else 1)
+    assert all(("-filter_threads" in args) == keep_original for args in exports)
+    if keep_original:
+        assert all(args[:3] == ("-filter_threads", "1", "-i") for args in exports)

@@ -676,16 +676,16 @@ class Runner:
         if lossless:
             lossless.mkdir(exist_ok=True)
 
+        parallel = len(writes) > 1
+
         def write(key: str, wav: Path, name: str, codec: str) -> str:
-            if lossless and key in outputs:
-                media.encode(wav, job_dir / name, codec, source, gain, also_flac=lossless / f"{key}.flac")
-            else:
-                media.encode(wav, job_dir / name, codec, source, gain)
+            companion = lossless / f"{key}.flac" if lossless and key in outputs else None
+            media.encode(wav, job_dir / name, codec, source, gain, also_flac=companion, parallel=parallel)
             if peaks_dir is not None:
                 media.write_peaks(wav, peaks_dir / f"{key}.json", preview=previews[key])
             return key
 
-        # each encode is its own single-threaded ffmpeg, so running them side by side cuts mp3 and flac most
+        # Encoders run independently; one small filter pool per graph is enough for concurrent exports.
         with ThreadPoolExecutor() as pool:
             for finished in as_completed([pool.submit(write, key, *args) for key, args in writes.items()]):
                 stem = finished.result()

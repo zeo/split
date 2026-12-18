@@ -480,6 +480,7 @@ def test_paired_encode_keeps_each_format_and_uses_one_input(tmp_path, monkeypatc
     monkeypatch.setattr(media, "_ffmpeg", track)
     media.encode(mix, actual_mp3, "mp3", shape, trim, also_flac=actual_flac)
     assert len(calls) == 1 and calls[0].count("-i") == 1
+    assert calls[0][:3] == ("-filter_threads", "1", "-i")
     assert actual_mp3.read_bytes() == old_mp3.read_bytes()
     assert actual_flac.read_bytes() == old_flac.read_bytes()
     assert sf.info(actual_mp3).samplerate == min(rate, 48000)
@@ -496,3 +497,14 @@ def test_paired_encode_reports_a_failed_companion(tmp_path):
         media.encode(
             mix, tmp_path / "vocals.mp3", "mp3", shape, also_flac=tmp_path / "missing" / "vocals.flac"
         )
+
+
+@pytest.mark.parametrize("fmt", ["wav", "flac", "mp3"])
+def test_parallel_encode_keeps_the_same_bytes(tmp_path, fmt):
+    source = tone(tmp_path / "source.wav", rate=48000, channels=1, seconds=0.1)
+    mix = tmp_path / "mix.wav"
+    shape = media.decode(source, mix)
+    solo, parallel = tmp_path / f"solo.{fmt}", tmp_path / f"parallel.{fmt}"
+    media.encode(mix, solo, fmt, shape, gain=0.83)
+    media.encode(mix, parallel, fmt, shape, gain=0.83, parallel=True)
+    assert solo.read_bytes() == parallel.read_bytes()

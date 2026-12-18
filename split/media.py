@@ -183,13 +183,18 @@ def encode(
     gain: float = 1.0,
     *,
     also_flac: Path | None = None,
+    parallel: bool = False,
 ) -> None:
     """Encode an export and optional lossless companion from one input read."""
     args = _encode_args(dest, fmt, source, gain)
     if also_flac is not None:
         # Keep each format's own channel count, rate, trim and codec options.
         args.extend(_encode_args(also_flac, "flac", source, gain))
-    result = _ffmpeg("-i", wav, *args)
+    # FFmpeg defaults to one filter pool per graph, sized to all CPU cores.
+    # Split's gain/rate filters are small; when exporting several files, let
+    # the independent encoders run in parallel instead of multiplying pools.
+    filters = ("-filter_threads", "1") if parallel or also_flac is not None else ()
+    result = _ffmpeg(*filters, "-i", wav, *args)
     if result.returncode != 0:
         reason = (result.stderr.strip().splitlines() or ["unknown error"])[-1]
         label = f"{dest.name} and {also_flac.name}" if also_flac is not None else dest.name
