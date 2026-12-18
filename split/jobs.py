@@ -6,8 +6,10 @@ import contextlib
 import json
 import logging
 import multiprocessing
+import os
 import queue
 import shutil
+import signal
 import threading
 import time
 import traceback
@@ -98,14 +100,26 @@ def _planned_models(record: dict) -> tuple[str, ...]:
     return tuple(dict.fromkeys(model_id for step in steps for model_id in step.models))
 
 
+def _worker_session(target, inbox, outbox, start):
+    if start is not None:
+        # Windows must associate the worker before it can create any encoders.
+        if not start.wait(10.0):
+            return
+    elif hasattr(os, "setsid"):
+        with contextlib.suppress(OSError):
+            os.setsid()
+    target(inbox, outbox)
+
+
 class Supervisor:
-    """Owns the worker process; restarts it after a cancel or a crash."""
+    """Owns the worker and its encoders; restarts after a cancel or a crash."""
 
     def __init__(self, target: Callable | None = None):
         self._target = target
         self._ctx = multiprocessing.get_context("spawn")
-        self._stop_lock = threading.Lock()
+        self._stop_lock = threading.RLock()
         self.process = None
+        self._windows_job = None
         self.inbox = None
         self.outbox = None
         self.device: dict | None = None
@@ -118,11 +132,25 @@ class Supervisor:
             self._target = worker_main
         self.inbox = self._ctx.Queue()
         self.outbox = self._ctx.Queue()
-        self.process = self._ctx.Process(target=self._target, args=(self.inbox, self.outbox), daemon=True)
+        start = self._ctx.Event() if os.name == "nt" else None
+        self.process = self._ctx.Process(
+            target=_worker_session, args=(self._target, self.inbox, self.outbox, start), daemon=True
+        )
         self.process.start()
+        if start is not None:
+            try:
+                from .processes import WindowsWorkerJob
+
+                # The sentinel is this worker's Windows process handle, not a reused PID.
+                self._windows_job = WindowsWorkerJob(self.process.sentinel)
+            except OSError:
+                logging.getLogger(__name__).warning("Could not contain this worker's encoders", exc_info=True)
+            finally:
+                start.set()
 
     def alive(self) -> bool:
-        return self.process is not None and self.process.is_alive()
+        with self._stop_lock:
+            return self.process is not None and self.process.is_alive()
 
     def probe(self) -> dict | None:
         """The device a new worker would report, if known without starting one."""
@@ -132,12 +160,16 @@ class Supervisor:
         hardware.remember(device)
 
     def ensure(self) -> None:
-        if not self.alive():
-            self._start()
+        with self._stop_lock:
+            if not self.alive():
+                if self.process is not None:
+                    self.kill()
+                self._start()
 
     def send(self, request: dict) -> None:
-        self.ensure()
-        self.inbox.put(request)
+        with self._stop_lock:
+            self.ensure()
+            self.inbox.put(request)
 
     def receive(self, timeout: float) -> dict | None:
         try:
@@ -146,10 +178,24 @@ class Supervisor:
             return None
 
     def kill(self) -> None:
-        if self.process is not None:
-            self.process.kill()
-            self.process.join(5)
-        self.process = None
+        with self._stop_lock:
+            process, job = self.process, self._windows_job
+            if job is not None:
+                try:
+                    job.stop()
+                except OSError:
+                    logging.getLogger(__name__).warning("Could not stop the encoder group", exc_info=True)
+                self._windows_job = None
+            if process is not None:
+                if hasattr(os, "killpg") and process.is_alive():
+                    # Only signal a private group created by this live worker; never our own group.
+                    pid = process.pid
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
+                        if os.getpgid(pid) == pid:
+                            os.killpg(pid, signal.SIGKILL)
+                process.kill()
+                process.join(5)
+            self.process = None
 
     def stop(self) -> None:
         # App shutdown can coincide with an idle worker retiring.
@@ -659,6 +705,7 @@ class Jobs:
             event = self.supervisor.receive(0.25)
             if event is None:
                 if not self.supervisor.alive():
+                    self.supervisor.kill()
                     if self._stopping:
                         return {"type": "error", "kind": "interrupted", "message": INTERRUPTED}
                     return {"type": "error", "kind": "crash", "message": CRASHED}

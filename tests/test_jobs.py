@@ -2,9 +2,16 @@ import asyncio
 import hashlib
 import io
 import json
+import os
+import select
+import shutil
+import signal
+import subprocess
 import threading
 import time
 import uuid
+import wave
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -12,7 +19,7 @@ import pytest
 from conftest import wait_for
 
 from split import catalog, weights
-from split.jobs import IDLE_WORKER_SECONDS, KEEP_JOBS, Supervisor
+from split.jobs import IDLE_WORKER_SECONDS, KEEP_JOBS, Jobs, Supervisor
 
 
 def spec(source, **extra):
@@ -30,6 +37,115 @@ def spec(source, **extra):
 def _echo(inbox, outbox):
     while (request := inbox.get(timeout=10)) is not None:
         outbox.put(request)
+
+
+def _cancel_encoder_worker(inbox, outbox):
+    outbox.put({"type": "ready", "device": {"kind": "cpu"}})
+    while (request := inbox.get()) is not None:
+        folder = Path(request["job_dir"])
+        folder.mkdir(parents=True, exist_ok=True)
+        if request["name"] == "after":
+            outputs = {stem: f"{stem}.wav" for stem in request["stems"]}
+            for name in outputs.values():
+                shutil.copyfile(request["source"], folder / name)
+            outbox.put(
+                {
+                    "type": "done",
+                    "key": request["key"],
+                    "outputs": outputs,
+                    "original": None,
+                    "duration": 12,
+                }
+            )
+            continue
+        command = [
+            shutil.which("ffmpeg"),
+            "-hide_banner",
+            "-nostdin",
+            "-y",
+            "-re",
+            "-i",
+            request["source"],
+            "-flush_packets",
+            "1",
+            str(folder / "partial.wav"),
+        ]
+        with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as encoder:
+            temp = folder / "encoder.tmp"
+            temp.write_text(str(encoder.pid))
+            temp.replace(folder / "encoder.pid")
+            encoder.wait(timeout=20)
+
+
+@contextmanager
+def _watch_encoder(pid):
+    # Hold a handle to the exact child, not a process name or a potentially reused PID.
+    if os.name == "nt":
+        import ctypes as c
+        from ctypes import wintypes as w
+
+        kernel = c.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.argtypes = (w.DWORD, w.BOOL, w.DWORD)
+        kernel.OpenProcess.restype = w.HANDLE
+        kernel.WaitForSingleObject.argtypes = (w.HANDLE, w.DWORD)
+        kernel.WaitForSingleObject.restype = w.DWORD
+        kernel.TerminateProcess.argtypes = (w.HANDLE, w.UINT)
+        kernel.TerminateProcess.restype = w.BOOL
+        kernel.CloseHandle.argtypes = (w.HANDLE,)
+        kernel.CloseHandle.restype = w.BOOL
+        handle = kernel.OpenProcess(0x00100001, False, pid)  # SYNCHRONIZE and TERMINATE
+        if not handle:
+            raise c.WinError()
+        try:
+            yield lambda seconds: kernel.WaitForSingleObject(handle, int(1000 * seconds)) == 0
+        finally:
+            if kernel.WaitForSingleObject(handle, 0) != 0:
+                kernel.TerminateProcess(handle, 1)
+                kernel.WaitForSingleObject(handle, 2000)
+            kernel.CloseHandle(handle)
+    else:
+        handle = os.pidfd_open(pid)
+        try:
+            yield lambda seconds: bool(select.select([handle], [], [], seconds)[0])
+        finally:
+            if not select.select([handle], [], [], 0)[0]:
+                signal.pidfd_send_signal(handle, signal.SIGKILL)
+                select.select([handle], [], [], 2)
+            os.close(handle)
+
+
+@pytest.mark.skipif(
+    shutil.which("ffmpeg") is None or (os.name != "nt" and not hasattr(os, "pidfd_open")),
+    reason="requires FFmpeg and a process handle",
+)
+def test_cancel_stops_real_encoder_before_cleanup_and_the_next_job(tmp_path):
+    source = tmp_path / "input.wav"
+    with wave.open(str(source), "wb") as track:
+        track.setparams((1, 2, 44100, 0, "NONE", "not compressed"))
+        track.writeframes(bytes(44100 * 12 * 2))
+    jobs = Jobs(tmp_path / "jobs", Supervisor(target=_cancel_encoder_worker))
+    jobs.start()
+    try:
+        first = jobs.submit(spec(source))["id"]
+        work = jobs.job_dir(first) / "work"
+        marker = work / "encoder.pid"
+        partial = work / "partial.wav"
+        deadline = time.monotonic() + 10
+        while not (marker.is_file() and partial.is_file() and partial.stat().st_size > 44):
+            assert time.monotonic() < deadline, "encoder did not start"
+            time.sleep(0.02)
+        with _watch_encoder(int(marker.read_text())) as finished:
+            assert not finished(0)
+            assert jobs.cancel(first)
+            assert wait_for(jobs, first)["status"] == "cancelled"
+            assert finished(1), "encoder escaped the cancelled worker"
+            assert not work.exists(), "encoder held a staged output open"
+        after = jobs.submit(spec(source, name="after"))["id"]
+        assert wait_for(jobs, after)["status"] == "done"
+        assert {file.name for file in jobs.job_dir(after).glob("*.wav")} == {"vocals.wav", "instrumental.wav"}
+    finally:
+        jobs.stop()
+        jobs._thread.join(2)
 
 
 def test_idle_retirement_drops_ipc_queues_and_restarts():
