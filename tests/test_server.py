@@ -1,6 +1,7 @@
 import asyncio
 import io
 import json
+import os
 import threading
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -1033,7 +1034,10 @@ def test_waveform_read_keeps_file_headers_ranges_and_live_contents(client, tmp_p
     expected = server.FileResponse(path, stat_result=path.stat(), media_type="application/json")
     full = client.get(url)
     assert full.content == data
-    assert dict(full.headers) == dict(expected.headers)
+    assert {key: value for key, value in full.headers.items() if key not in {"etag", "cache-control"}} == {
+        key: value for key, value in expected.headers.items() if key != "etag"
+    }
+    assert full.headers["cache-control"] == "private, no-cache"
     tag = full.headers["etag"]
     part = client.get(url, headers={"Range": "bytes=4-10", "If-Range": tag})
     assert part.status_code == 206 and part.content == data[4:11]
@@ -1050,6 +1054,68 @@ def test_waveform_read_keeps_file_headers_ranges_and_live_contents(client, tmp_p
     assert client.get(url).status_code == 404
     path.mkdir()
     assert client.get(url).status_code == 404
+
+
+@pytest.mark.parametrize("lane", ["stems/vocals", "original", "peaks/vocals", "peaks/original"])
+def test_preview_revalidates_unchanged_files_without_serving_the_body(client, tmp_path, monkeypatch, lane):
+    body = {"paths": [str(song_in(tmp_path, "song.wav"))], "task": "vocals"}
+    created = authed(client, "POST", "/api/jobs", json=body).json()
+    job = wait_for(client.jobs, created["jobs"][0]["id"])
+    folder = client.jobs.job_dir(job["id"])
+    if lane.startswith("peaks"):
+        path = folder / "peaks" / f"{lane.split('/')[1]}.json"
+    elif lane == "original":
+        path = folder / job["original"]
+    else:
+        path = folder / job["outputs"]["vocals"]
+    url = f"/api/jobs/{job['id']}/{lane}"
+    unchanged, changed = b'{"peak":[0.125],"rms":[0.075]}', b'{"peak":[0.375],"rms":[0.025]}'
+    path.write_bytes(unchanged)
+    chunks = _observe_file_chunks(monkeypatch)
+    first = client.get(url)
+    assert first.status_code == 200 and first.content == unchanged
+    assert first.headers["cache-control"] == "private, no-cache"
+    tag = first.headers["etag"]
+
+    chunks.clear()
+    response = client.get(url, headers={"If-None-Match": f'"not,the,tag", W/{tag}'})
+    assert response.status_code == 304 and response.content == b"" and not chunks
+    assert response.headers["etag"] == tag
+    assert response.headers["last-modified"] == first.headers["last-modified"]
+    assert response.headers["cache-control"] == first.headers["cache-control"]
+    assert "content-length" not in response.headers
+    assert client.get(url, headers={"If-None-Match": "*"}).status_code == 304
+    assert client.head(url).status_code in (404, 405)
+    assert client.get(url, headers={"If-None-Match": '"different"'}).content == unchanged
+    assert client.get(url, headers={"If-None-Match": f"junk, {tag}"}).status_code == 200
+    part = client.get(url, headers={"Range": "bytes=3-9", "If-Range": tag, "If-None-Match": tag})
+    assert part.status_code == 206 and part.content == unchanged[3:10]
+    assert part.headers["etag"] == tag
+
+    # An external edit can leave the file at the same size and restore its mtime.
+    original_stat = path.stat()
+    path.write_bytes(changed)
+    os.utime(path, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
+    stale = client.get(url, headers={"If-None-Match": tag})
+    assert stale.status_code == 200 and stale.content == changed
+    assert stale.headers["etag"] != tag
+    assert client.get(url, headers={"If-Range": tag, "Range": "bytes=0-8"}).content == changed
+    assert client.get(url, headers={"If-None-Match": stale.headers["etag"]}).status_code == 304
+
+    path.unlink()
+    assert client.get(url, headers={"If-None-Match": "*"}).status_code == 404
+
+
+def test_preview_does_not_revalidate_without_a_reliable_change_time(client, tmp_path, monkeypatch):
+    body = {"paths": [str(song_in(tmp_path, "song.wav"))], "task": "vocals"}
+    created = authed(client, "POST", "/api/jobs", json=body).json()
+    job = wait_for(client.jobs, created["jobs"][0]["id"])
+    url = f"/api/jobs/{job['id']}/original"
+    first = client.get(url)
+    monkeypatch.setattr(server.preview_cache, "_change_time", lambda *_: None)
+    response = client.get(url, headers={"If-None-Match": first.headers["etag"]})
+    assert response.status_code == 200 and response.content == first.content
+    assert response.headers["cache-control"] == "private, no-store"
 
 
 def _observe_file_chunks(monkeypatch):
@@ -1088,7 +1154,12 @@ def test_only_whole_tracks_use_larger_reads(client, tmp_path, monkeypatch, lane)
     assert max(chunks) == server.FileResponse.chunk_size < block
     chunks.clear()
     preview = client.get(url + "?preview=true")
-    assert preview.content == contents and preview.headers == full.headers
+    assert preview.content == contents
+    assert all(
+        preview.headers[key] == full.headers[key]
+        for key in ("content-type", "content-length", "last-modified", "accept-ranges")
+    )
+    assert "cache-control" not in preview.headers
     assert max(chunks) == server.FileResponse.chunk_size
 
 

@@ -34,7 +34,7 @@ from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Respon
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import __version__, catalog, media, paths, weights
+from . import __version__, catalog, media, paths, preview_cache, weights
 from .jobs import Jobs
 from .updates import UpdateError, Updates
 
@@ -86,6 +86,39 @@ class _PreviewResponse(FileResponse):
             if not end or int(end) > last:
                 headers["range"] = f"bytes={start}-{last}"
         await super().__call__(scope, receive, send)
+
+
+def _preview_asset(path: Path, request: Request, response=FileResponse, *, small=False, **kwargs) -> Response:
+    """Revalidate cached previews without reading or sending their audio again."""
+    try:
+        with path.open("rb") as file:
+            info = os.fstat(file.fileno())
+            tag = preview_cache.file_tag(file, info)
+            ranged = "range" in request.headers
+            policy = "private" if ranged else "private, no-cache"
+            headers = {"Cache-Control": policy if tag else "private, no-store"}
+            if tag:
+                headers["ETag"] = tag
+            asset = response(path, stat_result=info, headers=headers, **kwargs)
+            if not ranged:
+                # The completed job and file were checked before honoring the validator.
+                conditions = ("if-match", "if-unmodified-since")
+                if tag and not any(k in request.headers for k in conditions):
+                    supplied = ",".join(request.headers.getlist("if-none-match"))
+                    if preview_cache.matches(supplied, tag):
+                        return Response(
+                            status_code=304,
+                            headers={
+                                key: asset.headers[key] for key in ("etag", "last-modified", "cache-control")
+                            },
+                        )
+                if small and info.st_size < FileResponse.chunk_size:
+                    data = file.read(info.st_size + 1)
+                    if len(data) == info.st_size:
+                        return Response(data, headers=asset.headers)
+            return asset
+    except (FileNotFoundError, IsADirectoryError):
+        raise HTTPException(404, "Preview file is no longer available") from None
 
 
 # Query flags parse as they did under FastAPI's pydantic validation.
@@ -667,14 +700,25 @@ def create_app(
         return {"deleted": job_id}
 
     @route("GET", "/api/jobs/{job_id}/stems/{stem}")
-    def get_stem(job_id: str, stem: str, download: bool = False, preview: bool = False) -> FileResponse:
+    def get_stem(
+        job_id: str, stem: str, request: Request, download: bool = False, preview: bool = False
+    ) -> Response:
         job, path = output(job_id, stem)
-        response = _PreviewResponse if preview and not download else _DownloadResponse
-        return response(
+        media_type = media.MEDIA_TYPES[job["format"]]
+        filename = f"{job['name']} - {stem}.{job['format']}"
+        if download:
+            return _DownloadResponse(path, media_type=media_type, filename=filename)
+        if preview:
+            return _PreviewResponse(
+                path, media_type=media_type, filename=filename, content_disposition_type="inline"
+            )
+        return _preview_asset(
             path,
-            media_type=media.MEDIA_TYPES[job["format"]],
-            filename=f"{job['name']} - {stem}.{job['format']}",
-            content_disposition_type="attachment" if download else "inline",
+            request,
+            _DownloadResponse,
+            media_type=media_type,
+            filename=filename,
+            content_disposition_type="inline",
         )
 
     @route("GET", "/api/jobs/{job_id}/mixdown")
@@ -722,9 +766,11 @@ def create_app(
         return path
 
     @route("GET", "/api/jobs/{job_id}/original")
-    def get_original(job_id: str, preview: bool = False) -> FileResponse:
-        response = _PreviewResponse if preview else _DownloadResponse
-        return response(original(job_id), media_type="audio/flac")
+    def get_original(job_id: str, request: Request, preview: bool = False) -> Response:
+        path = original(job_id)
+        if preview:
+            return _PreviewResponse(path, media_type="audio/flac")
+        return _preview_asset(path, request, _DownloadResponse, media_type="audio/flac")
 
     @route("GET", "/api/jobs/{job_id}/peaks/{stem}")
     def get_peaks(job_id: str, stem: str, request: Request) -> Response:
@@ -735,17 +781,8 @@ def create_app(
         path = store().job_dir(job_id) / "peaks" / f"{stem}.json"
         if not path.is_file():
             raise HTTPException(404, "No waveform for that stem")
-        # Normal waveforms fit in one chunk. Read it on this worker rather
-        # than dispatching open, read and close to separate worker calls.
-        if "range" not in request.headers:
-            with path.open("rb") as file:
-                info = os.fstat(file.fileno())
-                if info.st_size < FileResponse.chunk_size:
-                    data = file.read(info.st_size + 1)
-                    if len(data) == info.st_size:
-                        response = FileResponse(path, stat_result=info, media_type="application/json")
-                        return Response(data, headers=response.headers)
-        return FileResponse(path, media_type="application/json")
+        # Normal waveforms still fit in one read; matching validators need no read at all.
+        return _preview_asset(path, request, small=True, media_type="application/json")
 
     # Share CRC scans across repeat and concurrent clicks, never the audio itself.
     @lru_cache(maxsize=8)
