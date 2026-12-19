@@ -125,6 +125,16 @@ def view_trim_probe():
     return "\n".join(lines)
 
 
+def check_preview_lifecycle(window, phase):
+    stats = window.evaluate_js("window.previewStats()")
+    print(f"{phase} preview lifecycle: {stats}", flush=True)
+    expected = 1 if phase == "closed" else 4
+    if stats["disposed"] != 7 * expected or len(stats["contexts"]) != expected:
+        raise RuntimeError("Unexpected number of discarded buffers or contexts")
+    if not stats["detachedBytes"] or set(stats["contexts"]) - {"closed", "collected"}:
+        raise RuntimeError("Preview storage or audio context not released")
+
+
 def exercise(window, supervisor, tone, record):
     from split.desktop import _hand_off
 
@@ -151,6 +161,10 @@ def exercise(window, supervisor, tone, record):
     def idle(phase):
         wait_for(lambda: supervisor.process is None, "Worker failed to retire", 160)
         record(phase)
+        if phase == "settled":
+            # Same sampling interval, no window action or JavaScript. Compare this visible
+            # control to the subsequent minimize, not just to the earlier settled sample.
+            record("settled-control")
         window.minimize()
         record(phase + "-minimized")
         start = time.monotonic()
@@ -160,6 +174,10 @@ def exercise(window, supervisor, tone, record):
         expect("document.querySelector('#help-sheet').open")
         print(f"{phase}: restore to help dialog {(time.monotonic() - start) * 1000:.0f} ms", flush=True)
         js("document.querySelector('#help-sheet').close()")
+        if phase == "settled":
+            # A JS probe forces a WebView2 round trip. Do not wake it between the
+            # settled, visible-control and minimized samples (or during restore timing).
+            check_preview_lifecycle(window, phase)
 
     # The device is known at launch without starting the worker (hardware.probe).
     wait_for(lambda: supervisor.device is not None, "CPU device")
@@ -255,14 +273,8 @@ def desktop_run(pipe, home, trial=None):
                 raise RuntimeError(f"No sampler acknowledgement: {phase}")
             if phase == "settled-minimized":
                 print(f"{phase} WebView2 trims:\n{view_trim_probe()}", flush=True)
-            if phase in {"closed", "burst", "settled"}:
-                stats = window.evaluate_js("window.previewStats()")
-                print(f"{phase} preview lifecycle: {stats}", flush=True)
-                expected = 1 if phase == "closed" else 4
-                if stats["disposed"] != 7 * expected or len(stats["contexts"]) != expected:
-                    raise RuntimeError("Unexpected number of discarded buffers or contexts")
-                if not stats["detachedBytes"] or set(stats["contexts"]) - {"closed", "collected"}:
-                    raise RuntimeError("Preview storage or audio context not released")
+            if phase in {"closed", "burst"}:
+                check_preview_lifecycle(window, phase)
 
         try:
             run = trial.exercise if trial else exercise

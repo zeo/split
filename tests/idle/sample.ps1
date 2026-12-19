@@ -50,11 +50,24 @@ if ($EpochMs) { Write-Output ("{0} snapshot bounds in ms: {1}" -f $Phase, ($obse
 Write-Output ("{0}: private working set {1:N2} MiB; private bytes {2:N2} MiB" -f
     $Phase, ($report.summary.total.privateWorkingSet.median / 1MB), ($report.summary.total.privateBytes.median / 1MB))
 # PageFileUsage is the commit charge (private bytes) in KiB, and its peak spans the process's life
-$members = @($report.samples[-1].members | ForEach-Object { $_.id })
-Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" |
-    Where-Object { $members -contains $_.ProcessId -and $_.CommandLine -like '*--type=renderer*' } |
+$viewIds = @($report.samples[-1].members | Where-Object { $_.name -eq 'msedgewebview2.exe' } |
+    ForEach-Object { "ProcessId = " + [int]$_.id })
+# Query only the measured tree. Emit fixed role labels, never a command line or its arguments.
+Get-CimInstance Win32_Process -Filter ("Name = 'msedgewebview2.exe' AND (" + ($viewIds -join ' OR ') + ")") |
     ForEach-Object {
-        Write-Output ("{0}: renderer {1} private bytes {2:N1} MiB, peak {3:N1} MiB" -f
-            $Phase, $_.ProcessId, ($_.PageFileUsage / 1KB), ($_.PeakPageFileUsage / 1KB))
+        $role = if ($_.ParentProcessId -eq $AppId) { 'browser' }
+            elseif ($_.CommandLine -like '*--type=renderer*') { 'renderer' }
+            elseif ($_.CommandLine -like '*--type=gpu-process*') { 'gpu' }
+            elseif ($_.CommandLine -like '*--type=crashpad-handler*') { 'crashpad' }
+            elseif ($_.CommandLine -like '*--type=utility*') {
+                if ($_.CommandLine -like '*--utility-sub-type=audio.mojom.AudioService*') { 'utility-audio' }
+                elseif ($_.CommandLine -like '*--utility-sub-type=network.mojom.NetworkService*') { 'utility-network' }
+                else { 'utility-other' }
+            } else { 'unknown' }
+        Write-Output ("{0}: WebView2 PID {1} role {2}" -f $Phase, $_.ProcessId, $role)
+        if ($role -eq 'renderer') {
+            Write-Output ("{0}: renderer {1} private bytes {2:N1} MiB, peak {3:N1} MiB" -f
+                $Phase, $_.ProcessId, ($_.PageFileUsage / 1KB), ($_.PeakPageFileUsage / 1KB))
+        }
     }
 $report | ConvertTo-Json -Depth 9 -Compress
