@@ -12,6 +12,8 @@ split pulls a song apart into stems on your own GPU: vocals, karaoke, four or si
 
 Drop in songs or a whole folder, pick a task, and each stem gets its own lane under the original mix. Solo, mute and ride the gain, press O to compare against the original, drag across the ruler to loop a section. Save one stem, export them all, grab a zip, or send a stem on to another task, like a vocal into de-reverb.
 
+To take a break during an active split, use **Pause** in its queue row or progress view. It waits for the current model chunk or processing step to finish, then keeps that job in place until you choose **Resume** or **Cancel**. A pause keeps the model in memory, and it doesn't survive quitting Split.
+
 ## Install
 
 Run `split-<version>-online-setup.exe` from the [releases page](https://github.com/zeo/split/releases). It downloads about 2.1 GB, checks the signature, and adds a Start menu entry and an uninstaller. split tells you when an update is out and installs it when you say so.

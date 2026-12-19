@@ -137,6 +137,33 @@ export function queueRetries(state, rows, detail, post, render) {
   return { selectJob, beginFollow, showRetry, retryJob };
 }
 
+const PAUSE_TEXT = { pausing: "Pausing…", paused: "Paused", resuming: "Resuming…" };
+
+export function pauseText(job) {
+  return PAUSE_TEXT[job.pause_state];
+}
+
+export function pauseAction(job) {
+  if (job?.status !== "running") return null;
+  return job.pause_state === "paused" || job.pause_state === "pausing" ? "resume" : "pause";
+}
+
+// The detail view and dock share a request per running job. Let the server
+// snapshot drive the actual state; an accepted request may still be pausing.
+export function queuePauses(findJob, post) {
+  const pending = new Set();
+  return async (id) => {
+    const action = pauseAction(findJob(id));
+    if (!action || pending.has(id)) return;
+    pending.add(id);
+    try {
+      await post(id, action);
+    } finally {
+      pending.delete(id);
+    }
+  };
+}
+
 // Keep two handlers on the dock instead of one on each button and two on
 // every row. Detached or replaced rows cannot route actions to a reused ID.
 export function bindJobRows(list, rows, pick, act) {

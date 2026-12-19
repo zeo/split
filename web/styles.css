@@ -692,6 +692,7 @@ button, h1, h2, .rule-head, .nav-item, .tier-blurb, .form-label, .dropzone-title
 .job.selected { background: var(--key); border-color: var(--rule); box-shadow: var(--bevel); }
 .job-state { width: 7px; height: 7px; border-radius: 50%; background: var(--rule-2); }
 .job[data-status="running"] .job-state { background: var(--warn); box-shadow: 0 0 6px color-mix(in srgb, var(--warn) 55%, transparent); animation: pulse 1.2s steps(2, end) infinite; }
+.job[data-paused="true"] .job-state { animation: none; box-shadow: none; }
 .job[data-status="done"] .job-state { background: var(--signal); }
 .job[data-status="error"] .job-state { background: var(--err); }
 .job[data-status="cancelled"] .job-state { background: transparent; border: 1px solid var(--rule-2); }

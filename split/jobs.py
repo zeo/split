@@ -171,6 +171,12 @@ class Supervisor:
             self.ensure()
             self.inbox.put(request)
 
+    def set_paused(self, key: str, paused: bool) -> None:
+        # A late control must never start a replacement worker after cancel or shutdown.
+        with self._stop_lock:
+            if self.alive():
+                self.inbox.put({"kind": "pause", "key": key, "paused": paused})
+
     def receive(self, timeout: float) -> dict | None:
         try:
             return self.outbox.get(timeout=timeout)
@@ -226,6 +232,7 @@ class Jobs:
         self.tick = 0
         self.current: str | None = None
         self.cancel_requested = False
+        self.pause_requested = False
         self.opened: dict = {"seq": 0, "paths": [], "error": None}
         self.prefetching: set[str] = set()
         self._stopping = False
@@ -434,6 +441,27 @@ class Jobs:
                 self._notify()
             return True
 
+    def set_paused(self, job_id: str, paused: bool) -> bool:
+        with self.lock:
+            if self.current != job_id or self.cancel_requested or self._stopping:
+                return False
+            if self.pause_requested != paused:
+                self.pause_requested = paused
+                self._pause_changed(self.records[job_id])
+            return True
+
+    def _pause_changed(self, record: dict) -> None:
+        # Keep the running status and the latest progress; this is a live overlay,
+        # not a new job or a state that can be recovered after app shutdown.
+        acknowledged = "paused_at" in record
+        if self.pause_requested:
+            record["pause_state"] = "paused" if acknowledged else "pausing"
+        elif acknowledged:
+            record["pause_state"] = "resuming"
+        else:
+            record.pop("pause_state", None)
+        self._changed()
+
     def delete(self, job_id: str) -> bool:
         with self.lock:
             record = self.records.get(job_id)
@@ -573,6 +601,8 @@ class Jobs:
         return len(doomed)
 
     def _finish(self, record: dict, status: str, **fields) -> None:
+        for field in ("pause_state", "paused_at", "paused_seconds"):
+            record.pop(field, None)
         record.update(status=status, phase=status, finished=_now(), **fields)
         if status == "done":
             record.update(fraction=1.0, detail="Done")
@@ -698,10 +728,18 @@ class Jobs:
     def _exchange(self, request: dict, on_event: Callable[[dict], None]) -> dict:
         """Send one request and pump events until it ends, the worker dies, or a cancel lands."""
         self.supervisor.send(request)
+        separation = request["kind"] == "separate"
+        sent_pause = False
         while True:
-            if self.cancel_requested:
+            with self.lock:
+                cancelled = self.cancel_requested
+                paused = self.pause_requested if separation and not self._stopping else None
+            if cancelled:
                 self.supervisor.kill()
                 return {"type": "cancelled"}
+            if paused is not None and paused != sent_pause:
+                self.supervisor.set_paused(request["key"], paused)
+                sent_pause = paused
             event = self.supervisor.receive(0.25)
             if event is None:
                 if not self.supervisor.alive():
@@ -719,7 +757,7 @@ class Jobs:
                 return {"type": "error", "kind": event["kind"], "message": event["message"]}
             if event.get("key") != request["key"]:
                 continue
-            if event["type"] == "progress":
+            if event["type"] == "progress" or (separation and event["type"] == "pause"):
                 on_event(event)
                 continue
             return event
@@ -730,8 +768,8 @@ class Jobs:
             if record is None or record["status"] != "queued":
                 return
             record.update(status="running", phase="starting", detail="Starting", started=_now())
-            # cleared with the status change, so a cancel that sees "running" is never lost
-            self.cancel_requested = False
+            # Cleared with the status change, so a control that sees "running" is never lost.
+            self.cancel_requested = self.pause_requested = False
             self.current = job_id
             self._save(record)
             self._changed()
@@ -746,6 +784,15 @@ class Jobs:
 
         def on_event(event: dict) -> None:
             with self.lock:
+                if event["type"] == "pause":
+                    if event["paused"]:
+                        record["paused_at"] = _now()
+                    elif (started := record.pop("paused_at", None)) is not None:
+                        record["paused_seconds"] = record.get("paused_seconds", 0.0) + max(
+                            0, _now() - started
+                        )
+                    self._pause_changed(record)
+                    return
                 for field in PROGRESS:
                     if event.get(field) is not None or field == "phase_fraction":
                         record[field] = event.get(field)

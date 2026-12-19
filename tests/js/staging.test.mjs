@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { StagedList, bindJobRows, queueProgress, queueRetries, stepsForStems, syncJobRows, syncModelRows, updateJobBar, updateTaskLabel, uploadGroups } from "../../web/staging.js";
+import { StagedList, bindJobRows, pauseAction, pauseText, queuePauses, queueProgress, queueRetries, stepsForStems, syncJobRows, syncModelRows, updateJobBar, updateTaskLabel, uploadGroups } from "../../web/staging.js";
 
 function fixture() {
   const children = new Set();
@@ -539,4 +539,43 @@ test("number-only ticks retain the last label and clear old phase progress", () 
   assert.equal(row.detail, "Finishing");
   assert.equal(row.phase_fraction, null);
   assert.deepEqual(ui.draws, [["a", 0.9], ["model", 0]]);
+});
+
+test("pause is only for a running split and distinguishes a request from a worker acknowledgement", () => {
+  for (const status of ["queued", "done", "cancelled", "error"]) assert.equal(pauseAction({ status }), null);
+  const variants = [
+    [undefined, "pause", undefined],
+    ["pausing", "resume", "Pausing…"],
+    ["paused", "resume", "Paused"],
+    ["resuming", "pause", "Resuming…"],
+  ];
+  for (const [pause_state, action, text] of variants) {
+    const job = { status: "running", pause_state };
+    assert.equal(pauseAction(job), action);
+    assert.equal(pauseText(job), text);
+  }
+});
+
+test("dock and detail ignore duplicate pause clicks and use the latest job after completion", async () => {
+  let job = { status: "running" };
+  let release;
+  const commands = [];
+  const change = queuePauses((id) => id === "song" ? job : undefined, (id, action) => {
+    commands.push([id, action]);
+    return new Promise((resolve) => { release = resolve; });
+  });
+  const first = change("song");
+  await change("song");
+  await change("other");
+  assert.deepEqual(commands, [["song", "pause"]]);
+  job = { status: "running", pause_state: "pausing" };
+  release();
+  await first;
+  const second = change("song");
+  assert.deepEqual(commands, [["song", "pause"], ["song", "resume"]]);
+  job = { status: "done" };
+  release();
+  await second;
+  await change("song");
+  assert.equal(commands.length, 2);
 });

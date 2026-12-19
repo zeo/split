@@ -682,6 +682,16 @@ def create_app(
         record(job_id)
         return {"cancelled": store().cancel(job_id)}
 
+    @route("POST", "/api/jobs/{job_id}/pause", guarded=True)
+    def pause_job(job_id: str) -> dict:
+        record(job_id)
+        return {"accepted": store().set_paused(job_id, True)}
+
+    @route("POST", "/api/jobs/{job_id}/resume", guarded=True)
+    def resume_job(job_id: str) -> dict:
+        record(job_id)
+        return {"accepted": store().set_paused(job_id, False)}
+
     @route("POST", "/api/jobs/{job_id}/retry", guarded=True)
     def retry_job(job_id: str) -> dict:
         record(job_id)

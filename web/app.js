@@ -1,7 +1,7 @@
 import { api, catalogUpdates, exportSession, native, restWhenIdle, subscribe, takeOffer, waveform, whenNative } from "./api.js";
 import { drawLaneWave, formatTime, observeLanes, playbackFrames, removeLanes, revealPlayed, rulerRenderer, TimelineDrag } from "./lanes.js";
 import { Mixer } from "./mixer.js";
-import { StagedList, bindJobRows, downloading, queueProgress, queueRetries, stepsForStems, syncJobRows, syncModelRows, updateJobBar, updateTaskLabel, uploadGroups } from "./staging.js";
+import { StagedList, bindJobRows, downloading, pauseAction, pauseText, queuePauses, queueProgress, queueRetries, stepsForStems, syncJobRows, syncModelRows, updateJobBar, updateTaskLabel, uploadGroups } from "./staging.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -457,7 +457,7 @@ async function separate() {
 /* queue dock */
 
 function jobStatusText(job) {
-  if (job.status === "running") return job.detail || "Working";
+  if (job.status === "running") return pauseText(job) || job.detail || "Working";
   if (job.status === "error") return job.error || "Failed";
   return STATUS_TEXT[job.status] ?? job.status;
 }
@@ -471,10 +471,11 @@ function jobButton(label) {
 
 function jobActions({ status }, entry) {
   const active = status === "queued" || status === "running";
+  entry.pause = status === "running" ? jobButton("Pause") : null;
   entry.cancel = active ? jobButton("Cancel") : null;
   entry.remove = active ? null : jobButton("Remove");
   entry.retry = status === "error" || status === "cancelled" ? jobButton("Retry") : null;
-  if (entry.cancel) return [entry.cancel];
+  if (entry.cancel) return entry.pause ? [entry.pause, entry.cancel] : [entry.cancel];
   return entry.retry ? [entry.retry, entry.remove] : [entry.remove];
 }
 
@@ -492,11 +493,21 @@ const { selectJob, beginFollow, showRetry, retryJob } = queueRetries(
   state, jobRows, $("progress-retry"), (id) => api.post(`/api/jobs/${id}/retry`), renderStage,
 );
 
+const changePause = queuePauses(jobById, (id, command) => api.post(`/api/jobs/${id}/${command}`));
+
+function drawPauseButton(button, job) {
+  if (!button) return;
+  const action = pauseAction(job);
+  button.classList.toggle("hidden", !action);
+  if (action) setText(button, action === "pause" ? "Pause" : "Resume");
+}
+
 const registerRow = bindJobRows($("jobs"), jobRows, (id) => {
   selectJob(id);
   renderStage();
 }, (id, entry, button) => {
   if (button === entry.retry) retryJob(id, button).catch(failed);
+  else if (button === entry.pause) changePause(id).catch(failed);
   else if (button === entry.cancel) api.post(`/api/jobs/${id}/cancel`).catch(failed);
   else if (button === entry.remove) removeJob(id).catch(failed);
 });
@@ -550,10 +561,14 @@ function fillJobRow(entry, job) {
     entry.text.textContent = entry.text.title = text;
     entry.message = text;
   }
-  if (entry.status === job.status) return;
-  entry.status = job.status;
-  entry.row.dataset.status = job.status;
-  entry.actions.replaceChildren(...jobActions(job, entry));
+  if (entry.status !== job.status) {
+    entry.status = job.status;
+    entry.row.dataset.status = job.status;
+    entry.actions.replaceChildren(...jobActions(job, entry));
+  }
+  const paused = job.paused_at != null ? "true" : "";
+  if (entry.row.dataset.paused !== paused) entry.row.dataset.paused = paused;
+  drawPauseButton(entry.pause, job);
 }
 
 function renderJobs() {
@@ -574,7 +589,7 @@ function show(view) {
 function renderStage(freshPreview = false) {
   renderJobs();
   const job = state.selected ? jobById(state.selected) : null;
-  updateProgressTimer(job?.status === "running");
+  updateProgressTimer(job?.status === "running" && job.paused_at == null);
   setText($("title-session"), job ? job.name : "");
   if (!job) {
     closeSession();
@@ -599,17 +614,18 @@ function renderProgress(job) {
   setText($("progress-task"), jobRows.get(job.id)?.task.textContent ?? taskLine(job));
   const meter = $("meter");
   const fraction = job.status === "running" && job.phase === "download" ? job.phase_fraction : job.fraction;
-  const busy = job.status === "running" && (fraction == null || job.phase === "starting");
+  const busy = job.status === "running" && job.paused_at == null && (fraction == null || job.phase === "starting");
   meter.classList.toggle("indeterminate", busy);
   const percent = String(Math.round((fraction || 0) * 100));
   const width = busy ? "" : `${percent}%`;
   const fill = $("meter-fill");
   if (fill.style.width !== width) fill.style.width = width;
   if (meter.getAttribute("aria-valuenow") !== percent) meter.setAttribute("aria-valuenow", percent);
-  const detail = job.status === "queued" ? "Waiting for the job ahead of it" : job.status === "running" ? job.detail : STATUS_TEXT[job.status] ?? "";
+  const detail = job.status === "queued" ? "Waiting for the job ahead of it" : job.status === "running" ? jobStatusText(job) : STATUS_TEXT[job.status] ?? "";
   setText($("progress-detail"), detail);
   setText($("progress-error"), job.error ?? "");
   setText($("progress-clock"), progressClock(job));
+  drawPauseButton($("progress-pause"), job);
   // Two failed jobs can share a status but only one may be retrying.
   if (progressStatus !== job.status || job.status === "error" || job.status === "cancelled") showRetry(job.id);
   // These controls depend on status alone, not the moving numbers.
@@ -642,10 +658,11 @@ $("progress-copy").addEventListener("click", () => copyDetails().catch(failed));
 
 function progressClock(job) {
   if (job.status !== "running" || !job.started) return "";
-  const elapsed = Date.now() / 1000 - job.started;
+  const until = job.paused_at ?? Date.now() / 1000;
+  const elapsed = Math.max(0, until - job.started - (job.paused_seconds ?? 0));
   const fraction = job.fraction || 0;
   const text = `${formatTime(elapsed)} elapsed`;
-  if (fraction < 0.08 || job.phase === "download") return text;
+  if (job.pause_state || fraction < 0.08 || job.phase === "download") return text;
   return `${text} · about ${formatTime((elapsed * (1 - fraction)) / fraction)} left`;
 }
 
@@ -672,6 +689,7 @@ const { updateProgressTimer, onProgress } = queueProgress(document, state, {
   paintDownload,
 });
 
+$("progress-pause").addEventListener("click", () => changePause(state.selected).catch(failed));
 $("progress-cancel").addEventListener("click", () => api.post(`/api/jobs/${state.selected}/cancel`).catch(failed));
 $("progress-retry").addEventListener("click", () => retryJob(state.selected).catch(failed));
 

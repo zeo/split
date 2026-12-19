@@ -22,6 +22,7 @@ from tempfile import TemporaryDirectory
 
 from . import media, paths, weights
 from .catalog import MODELS, Model, Step, plan
+from .job_control import WorkerPause, WorkerStopped
 
 Emit = Callable[..., None]
 
@@ -555,7 +556,7 @@ class Runner:
             stems[model.stems[raw]] = path
         return stems
 
-    def separate(self, request: dict, emit: Emit) -> dict:
+    def separate(self, request: dict, emit: Emit, *, checkpoint: Callable[[], None] = lambda: None) -> dict:
         job_dir = Path(request["job_dir"])
         work = job_dir / "work"
         shutil.rmtree(work, ignore_errors=True)
@@ -585,6 +586,7 @@ class Runner:
             )
 
         progress("decode", "Reading audio")
+        checkpoint()
         mix = work / "mix.wav"
         rates = {MODELS[m].work_rate for s in recipe for m in s.models}
         if len(rates) != 1:
@@ -600,6 +602,7 @@ class Runner:
         )
         done += 1
         emit(duration=source.duration, device=self.device["kind"])
+        checkpoint()
 
         available: dict[str, Path] = {"mix": mix}
         finals: dict[str, list[Path]] = {}
@@ -619,6 +622,13 @@ class Runner:
                 position = f" ({run_index}/{runs})" if runs > 1 else ""
                 label = f"Separating with {model.label}{position}"
                 progress("separate", label, 0.0, 0.0)
+                # Weight downloads may hold a shared file lock; pause only once they return.
+                checkpoint()
+
+                def chunk(fraction: float, detail: str = label) -> None:
+                    progress("separate", detail, fraction, fraction)
+                    checkpoint()
+
                 out = step_dir / model.id
                 selected = _streaming_stems(model, step, needed)
                 run_options = {"stems": selected} if selected is not None else {}
@@ -627,11 +637,12 @@ class Runner:
                         model,
                         available[step.input],
                         out,
-                        lambda f, lab=label: progress("separate", lab, f, f),
+                        chunk,
                         **run_options,
                     )
                 )
                 done += 1
+                checkpoint()
             if len(results) > 1 and not step.keep:
                 results = [{key: path for key, path in result.items() if key in needed} for result in results]
             merged = self._combine(step, results, work / f"blend{step_index}")
@@ -641,12 +652,14 @@ class Runner:
                 shutil.rmtree(step_dir, ignore_errors=True)
             if step.keep:
                 merged = keep_residue(step, merged, step_dir / "kept", needed)
+            checkpoint()
             available.update(merged)
             for stem, final in step.outputs.items():
                 if final in wanted:
                     finals.setdefault(final, []).append(merged[stem])
 
         progress("encode", "Finishing stems")
+        checkpoint()
         peaks_dir = job_dir / "peaks" if request.get("waveforms", True) else None
         if peaks_dir is not None:
             peaks_dir.mkdir(exist_ok=True)
@@ -657,6 +670,7 @@ class Runner:
             if len(parts) > 1:
                 sources[stem] = work / f"{stem}.wav"
                 media.mix(parts, sources[stem])
+                checkpoint()
         keep_original = request.get("original", True)
         outputs = {stem: f"{stem}.{fmt}" for stem in sources}
         writes = {stem: (wav, outputs[stem], fmt) for stem, wav in sources.items()}
@@ -685,6 +699,8 @@ class Runner:
                 media.write_peaks(wav, peaks_dir / f"{key}.json", preview=previews[key])
             return key
 
+        # Pause before or after the group, not while its encoders are still running.
+        checkpoint()
         # Encoders run independently; one small filter pool per graph is enough for concurrent exports.
         with ThreadPoolExecutor() as pool:
             for finished in as_completed([pool.submit(write, key, *args) for key, args in writes.items()]):
@@ -692,6 +708,7 @@ class Runner:
                 if stem in outputs:
                     done += 0.25
                     progress("encode", f"Wrote {stem}")
+        checkpoint()
         shutil.rmtree(work, ignore_errors=True)
         return {
             "outputs": outputs,
@@ -797,6 +814,18 @@ def _exit_with_parent() -> None:
     threading.Thread(target=watch, name="split-parent-watch", daemon=True).start()
 
 
+def _drain_device(kind: str) -> None:
+    # Accelerator calls may return before their last kernel finishes. Only
+    # synchronize when a pause is actually requested, never on normal runs.
+    if kind in ("cuda", "mps"):
+        import torch
+
+        if kind == "cuda":
+            torch.cuda.synchronize()
+        else:
+            torch.mps.synchronize()
+
+
 def worker_main(inbox, outbox) -> None:
     """Serve separation and download requests one at a time until told to stop."""
     _exit_with_parent()
@@ -811,15 +840,21 @@ def worker_main(inbox, outbox) -> None:
         return
     outbox.put({"type": "ready", "device": runner.device})
     while (request := inbox.get()) is not None:
+        if request["kind"] == "pause":
+            # The request can arrive just after the previous song finished.
+            continue
         key = request["key"]
         emit = _emitter(outbox, key)
         try:
             if request["kind"] == "separate":
-                result = runner.separate(request, emit)
+                control = WorkerPause(key, inbox, outbox, lambda: _drain_device(runner.device["kind"]))
+                result = runner.separate(request, emit, checkpoint=control.checkpoint)
             else:
                 runner.download(request["model"], emit)
                 result = {}
             outbox.put({"type": "done", "key": key, **result})
+        except WorkerStopped:
+            break
         except BaseException as exc:
             kind, message = classify_error(exc)
             outbox.put(
