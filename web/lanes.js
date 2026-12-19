@@ -182,18 +182,32 @@ function ticksAtStep(duration, step) {
 
 // All lanes share the ruler and loop overlay. Resize them once per delivery, after drawing changed lanes.
 export function observeLanes(lanes, renderRuler, stack) {
-  const targets = new Map(lanes.map((lane) => [lane.dim, lane]));
+  const targets = new Map(lanes.map((lane) => [lane.dim, { lane }]));
   const observer = new ResizeObserver((entries) => {
     let changed = false;
+    const ratio = window.devicePixelRatio || 1;
     for (const { target } of entries) {
       if (target === stack) {
         changed = true;
         continue;
       }
-      const lane = targets.get(target);
-      if (!lane) continue;
+      const previous = targets.get(target);
+      if (!previous) continue;
+      const { lane } = previous;
+      const width = target.clientWidth, height = target.clientHeight;
+      const litWidth = lane.lit?.clientWidth, litHeight = lane.lit?.clientHeight;
       try {
-        lane.draw();
+        // ResizeObserver reports fractional CSS geometry, but drawWave uses the
+        // integer client sizes. Theme, peaks and first-play draws are independent.
+        if (width !== previous.width || height !== previous.height || ratio !== previous.ratio ||
+            litWidth !== previous.litWidth || litHeight !== previous.litHeight) {
+          lane.draw();
+          previous.width = width;
+          previous.height = height;
+          previous.litWidth = litWidth;
+          previous.litHeight = litHeight;
+          previous.ratio = ratio;
+        }
         changed = true;
       } catch (error) {
         // A broken canvas must not hide errors or skip the other lanes.

@@ -367,3 +367,44 @@ test("cancel, capture loss and session close discard a draft and detach the old 
     assert.deepEqual(finished, [null]);
   }
 });
+
+test("fractional resize notifications reuse only the same waveform geometry", (t) => {
+  const observers = fakeObservers(t);
+  const ratio = window.devicePixelRatio;
+  t.after(() => { window.devicePixelRatio = ratio; });
+  const stack = {};
+  const dim = { clientWidth: 700, clientHeight: 55 };
+  const lit = { clientWidth: 700, clientHeight: 55 };
+  let paints = 0, rulers = 0;
+  const stop = observeLanes([{ dim, lit, draw() { paints++; } }], () => { rulers++; }, stack);
+  const change = (width) => observers[0].callback([{ target: dim, contentRect: { width } }, { target: stack }]);
+  change(700);
+  change(700.25);
+  change(700.4);
+  assert.deepEqual([paints, rulers], [1, 3]);
+  dim.clientWidth++;
+  change(700.51);
+  lit.clientHeight++;
+  change(700.7);
+  window.devicePixelRatio = ratio + 0.1;
+  change(700.95);
+  assert.deepEqual([paints, rulers], [4, 6]);
+  stop();
+  change(701.02);
+  assert.deepEqual([paints, rulers], [4, 6]);
+});
+
+test("a failed waveform repaint is retried at the same size", (t) => {
+  const observers = fakeObservers(t);
+  const failures = [];
+  const previous = globalThis.queueMicrotask;
+  globalThis.queueMicrotask = (fn) => { try { fn(); } catch (error) { failures.push(error.message); } };
+  t.after(() => { globalThis.queueMicrotask = previous; });
+  const dim = { clientWidth: 10, clientHeight: 5 };
+  let attempts = 0;
+  const stop = observeLanes([{ dim, draw() { if (++attempts === 1) throw Error("context"); } }], () => {});
+  for (let i = 0; i < 3; i++) observers[0].callback([{ target: dim }]);
+  assert.deepEqual(failures, ["context"]);
+  assert.equal(attempts, 2);
+  stop();
+});
