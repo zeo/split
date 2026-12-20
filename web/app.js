@@ -21,7 +21,32 @@ const colorOf = (stem) => getComputedStyle(document.documentElement).getProperty
 const megabytes = (bytes) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`);
 const failed = (error) => alert(error.message);
 
-const saved = JSON.parse(localStorage.getItem("split.settings") || "{}");
+function readPreference(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writePreference(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // The preference still applies in this window, even if it cannot be saved.
+  }
+}
+
+function readSettings() {
+  try {
+    const saved = JSON.parse(readPreference("split.settings") ?? "{}");
+    return saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
+  } catch {
+    return {};
+  }
+}
+
+const saved = readSettings();
 const state = {
   catalog: null,
   task: saved.task ?? "vocals",
@@ -49,7 +74,7 @@ const requestFrame = playbackFrames(mixer, drawFrame);
 
 function persist() {
   const { task, tiers, stems, isolate, leadBack, mode, format } = state;
-  localStorage.setItem("split.settings", JSON.stringify({ task, tiers, stems, isolate, leadBack, mode, format }));
+  writePreference("split.settings", JSON.stringify({ task, tiers, stems, isolate, leadBack, mode, format }));
 }
 
 const currentTask = () => state.catalog.tasks.find((t) => t.id === state.task) ?? state.catalog.tasks[0];
@@ -1125,7 +1150,7 @@ $("seg-models").addEventListener("click", openModels);
 /* look: light or dark */
 
 const THEMES = [{ id: "system", label: "System" }, { id: "dark", label: "Dark" }, { id: "light", label: "Light" }];
-const look = { theme: localStorage.getItem("split.theme") || "system" };
+const look = { theme: readPreference("split.theme") || "system" };
 
 function applyLook() {
   const dark = look.theme === "dark" || (look.theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
@@ -1133,7 +1158,7 @@ function applyLook() {
   for (const lane of state.session?.lanes ?? []) lane.draw();
   radio($("theme-pick"), THEMES, look.theme, (id) => {
     look.theme = id;
-    localStorage.setItem("split.theme", id);
+    writePreference("split.theme", id);
     applyLook();
   });
 }
