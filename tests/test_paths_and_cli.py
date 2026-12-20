@@ -502,6 +502,69 @@ def test_cli_rolls_back_a_failed_export_and_finishes_the_batch(tmp_path, monkeyp
     assert (folder / "good - instrumental.wav").read_bytes() == b"instrumental"
 
 
+@pytest.mark.parametrize(
+    ("error_code", "kind", "as_json"),
+    [(errno.ENOSPC, "disk", True), (errno.EACCES, "setup", False)],
+)
+def test_cli_temp_workspace_failure_reports_one_file_and_continues(
+    error_code, kind, as_json, tmp_path, monkeypatch, capsys
+):
+    from split import engine
+
+    real_workspace = cli.tempfile.TemporaryDirectory
+    opened = []
+
+    def make_workspace(*args, **kwargs):
+        opened.append(True)
+        if len(opened) == 1:
+            raise OSError(error_code, "temporary storage unavailable")
+        return real_workspace(*args, **kwargs)
+
+    class Runner:
+        def __init__(self):
+            self.device = {"name": "CPU"}
+
+        def separate(self, request, emit):
+            assert Path(request["source"]).name == "second.wav"
+            (Path(request["job_dir"]) / "vocals.wav").write_bytes(b"fixture")
+            return {"outputs": {"vocals": "vocals.wav"}}
+
+    monkeypatch.setattr(cli.tempfile, "TemporaryDirectory", make_workspace)
+    monkeypatch.setattr(engine, "Runner", Runner)
+    first, second, out = tmp_path / "first.wav", tmp_path / "second.wav", tmp_path / "out"
+    first.touch()
+    second.touch()
+    args = ["separate", str(first), str(second), "-o", str(out)]
+    assert cli.main([*args, "--json"] if as_json else args) == 1
+    assert opened == [True, True]
+    output = capsys.readouterr()
+    if as_json:
+        failed, done = map(json.loads, output.out.splitlines())
+        assert failed["file"] == str(first) and failed["kind"] == kind
+        assert "temporary workspace" in failed["error"] and "Free space" in failed["error"]
+        assert done["file"] == str(second) and "vocals" in done["outputs"]
+        assert not output.err
+    else:
+        assert "first.wav: Could not create a temporary workspace" in output.err
+        assert "writable" in output.err
+        assert "second - vocals.wav" in output.out
+    assert [p.name for p in out.iterdir()] == ["second - vocals.wav"]
+
+
+def test_cli_temp_workspace_unexpected_error_is_not_swallowed(tmp_path, monkeypatch):
+    from split import engine
+
+    def unexpected(*args, **kwargs):
+        raise RuntimeError("unexpected workspace bug")
+
+    monkeypatch.setattr(cli.tempfile, "TemporaryDirectory", unexpected)
+    monkeypatch.setattr(engine, "Runner", object)
+    song = tmp_path / "song.wav"
+    song.touch()
+    with pytest.raises(RuntimeError, match="unexpected workspace bug"):
+        cli.main(["separate", str(song), "-o", str(tmp_path / "out"), "--json"])
+
+
 def test_cli_parser_knows_every_task():
     parser = cli.build_parser()
     for task in catalog.TASKS:

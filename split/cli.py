@@ -235,6 +235,13 @@ def _app_busy() -> bool:
         return False
 
 
+def _report_file_failure(source: Path, as_json: bool, kind: str, message: str) -> None:
+    if as_json:
+        print(json.dumps({"file": str(source), "error": message, "kind": kind}), flush=True)
+    else:
+        print(f"\n{source.name}: {message}", file=sys.stderr)
+
+
 def _separate(args: argparse.Namespace) -> int:
     task = catalog.TASKS[args.task]
     if args.isolate and not task.isolatable:
@@ -290,7 +297,19 @@ def _separate(args: argparse.Namespace) -> int:
             elif event.get("detail"):
                 print(f"\r  {event['fraction'] * 100:5.1f}%  {event['detail'][:60]:60}", end="", flush=True)
 
-        with tempfile.TemporaryDirectory(prefix="split-") as work:
+        try:
+            workspace = tempfile.TemporaryDirectory(prefix="split-")
+        except OSError as exc:
+            failures += 1
+            if exc.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)):
+                kind, advice = "disk", "Free space on the temporary drive, then try again."
+            else:
+                kind, advice = "setup", "Check that the temporary folder is writable, then try again."
+            message = f"Could not create a temporary workspace: {exc.strerror or exc}. {advice}"
+            _report_file_failure(source, args.json, kind, message)
+            continue
+
+        with workspace as work:
             request = {
                 "job_dir": work,
                 "source": str(source),
@@ -314,10 +333,7 @@ def _separate(args: argparse.Namespace) -> int:
             except (Exception, SystemExit) as exc:
                 failures += 1
                 kind, message = classify_error(exc)
-                if args.json:
-                    print(json.dumps({"file": str(source), "error": message, "kind": kind}), flush=True)
-                else:
-                    print(f"\n{source.name}: {message}", file=sys.stderr)
+                _report_file_failure(source, args.json, kind, message)
                 continue
         written = {stem: str(target) for stem, target in targets.items()}
         if args.json:
