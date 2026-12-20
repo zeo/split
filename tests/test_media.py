@@ -22,6 +22,10 @@ def tone(path, rate=48000, channels=1, seconds=1.5):
     return path
 
 
+def waveform_text(data):
+    return json.dumps(data, separators=(",", ":"))
+
+
 def test_decode_reports_source_shape_and_writes_float_stereo(tmp_path):
     source = media.decode(tone(tmp_path / "in.wav"), tmp_path / "mix.wav")
     assert source.sample_rate == 48000
@@ -305,7 +309,7 @@ def test_waveform_json_matches_individual_buckets(tmp_path, frames, channels):
         peak.append(round(float(np.abs(mono).max()), 4))
         rms.append(round(float(np.sqrt(np.mean(mono * mono))), 4))
     media.write_peaks(wav, dest)
-    assert dest.read_text() == json.dumps({"duration": frames / 44100, "peak": peak, "rms": rms})
+    assert dest.read_text() == waveform_text({"duration": frames / 44100, "peak": peak, "rms": rms})
 
 
 def test_waveform_json_keeps_python_rounding_and_nonfinite_values(tmp_path):
@@ -324,7 +328,7 @@ def test_waveform_json_keeps_python_rounding_and_nonfinite_values(tmp_path):
     sf.write(wav, data, 44100, subtype="FLOAT")
     expected = [round(abs(value), 4) for value in data.tolist()]
     media.write_peaks(wav, dest)
-    assert dest.read_text() == json.dumps({"duration": len(data) / 44100, "peak": expected, "rms": expected})
+    assert dest.read_text() == waveform_text({"duration": len(data) / 44100, "peak": expected, "rms": expected})
 
 
 def test_waveform_reads_multiple_buckets_in_bounded_blocks(tmp_path, monkeypatch):
@@ -426,7 +430,7 @@ def test_waveform_gain_reads_once_and_keeps_channel_peaks(tmp_path, monkeypatch,
     wav = tmp_path / "stem.wav"
     sf.write(wav, data, 44100, subtype="FLOAT")
     expected = media.shared_gain([wav])
-    preview = json.dumps(media.peaks(wav))
+    preview = waveform_text(media.peaks(wav))
     read = sf.SoundFile.buffer_read_into
     seen = 0
 
@@ -456,7 +460,7 @@ def test_waveform_gain_keeps_nonfinite_reduction_boundaries(tmp_path):
     gain, previews = media.waveform_gain({"stem": wav})
     assert gain == media.shared_gain([wav]) == 1.0
     media.write_peaks(wav, tmp_path / "stem.json", preview=previews["stem"])
-    assert (tmp_path / "stem.json").read_text() == json.dumps(media.peaks(wav))
+    assert (tmp_path / "stem.json").read_text() == waveform_text(media.peaks(wav))
 
 
 @pytest.mark.parametrize(

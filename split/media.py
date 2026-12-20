@@ -374,7 +374,8 @@ def peaks(wav: Path, buckets: int = PEAK_BUCKETS) -> dict:
 def write_peaks(wav: Path, dest: Path, *, preview: tuple[float, np.ndarray] | None = None) -> None:
     """Reuse the levels from the trim scan when available."""
     data = peaks(wav) if preview is None else _preview(*preview)
-    dest.write_text(json.dumps(data))
+    # Waveforms are small local HTTP responses; separator spaces add no data.
+    dest.write_text(json.dumps(data, separators=(",", ":")))
 
 
 def waveform_gain(wavs: dict[str, Path]) -> tuple[float, dict[str, tuple[float, np.ndarray]]]:
