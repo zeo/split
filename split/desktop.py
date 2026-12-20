@@ -24,21 +24,26 @@ def _free_port() -> int:
 
 def _hand_off(files: list[str]) -> bool:
     """Ask an already running Split to come forward and take these files. True if it answered."""
+    endpoint = paths.read_instance_endpoint()
+    if endpoint is None:
+        return False
+    port, token = endpoint
+    if token is None:
+        return False
     try:
-        info = json.loads(paths.instance_file().read_text())
         # straight to loopback: urllib would send the token through a system or environment proxy
-        app = http.client.HTTPConnection(f"127.0.0.1:{info['port']}", timeout=3)
+        app = http.client.HTTPConnection(f"127.0.0.1:{port}", timeout=3)
         try:
             app.request(
                 "POST",
                 "/api/focus",
                 json.dumps({"paths": files}).encode(),
-                {"content-type": "application/json", "x-split-token": info["token"]},
+                {"content-type": "application/json", "x-split-token": token},
             )
             return 200 <= app.getresponse().status < 300
         finally:
             app.close()
-    except (OSError, ValueError, KeyError, http.client.HTTPException):
+    except (OSError, ValueError, http.client.HTTPException):
         return False
 
 

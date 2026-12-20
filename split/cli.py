@@ -208,10 +208,10 @@ def _download(ids: list[str]) -> int:
 
 def _app_busy() -> bool:
     """True while the desktop app has a job queued or running, which would share the gpu with this run."""
-    try:
-        port = json.loads(paths.instance_file().read_text())["port"]
-    except (OSError, ValueError, KeyError):
+    endpoint = paths.read_instance_endpoint()
+    if endpoint is None:
         return False
+    port, _ = endpoint
 
     import http.client
 

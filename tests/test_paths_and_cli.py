@@ -674,6 +674,83 @@ def test_cli_busy_check_does_not_import_the_queue(record, monkeypatch):
     assert not cli._app_busy()
 
 
+@pytest.mark.parametrize(
+    "record",
+    ["null", "[]", "false", '"missing"', '{"port": 0, "token": "t"}', '{"port": "32123", "token": "t"}'],
+)
+@pytest.mark.parametrize("entry", ["cli", "desktop"])
+def test_unusable_instance_record_is_ignored_without_a_connection(record, entry, monkeypatch):
+    instance = paths.instance_file()
+    instance.parent.mkdir(parents=True, exist_ok=True)
+    instance.write_text(record)
+    monkeypatch.setattr(http.client, "HTTPConnection", lambda *a, **k: pytest.fail("unexpected connect"))
+    assert not (cli._app_busy() if entry == "cli" else desktop._hand_off([]))
+
+
+@pytest.mark.parametrize("token", [None, [], "", False])
+def test_desktop_rejects_an_instance_without_a_text_token(token, monkeypatch):
+    instance = paths.instance_file()
+    instance.parent.mkdir(parents=True, exist_ok=True)
+    instance.write_text(json.dumps({"port": 32123, "token": token}))
+    monkeypatch.setattr(http.client, "HTTPConnection", lambda *a, **k: pytest.fail("invalid token connected"))
+    assert not desktop._hand_off([])
+
+
+def test_cli_separates_after_ignoring_non_object_instance_record(tmp_path, monkeypatch):
+    from split import engine
+
+    instance = paths.instance_file()
+    instance.parent.mkdir(parents=True, exist_ok=True)
+    instance.write_text("null")
+    monkeypatch.setattr(http.client, "HTTPConnection", lambda *a, **k: pytest.fail("unexpected connect"))
+
+    class FakeRunner:
+        def __init__(self):
+            self.device = {"name": "CPU"}
+
+        def separate(self, request, emit):
+            (Path(request["job_dir"]) / "vocals.wav").write_bytes(b"fixture")
+            return {"outputs": {"vocals": "vocals.wav"}}
+
+    monkeypatch.setattr(engine, "Runner", FakeRunner)
+    song, out = tmp_path / "song.wav", tmp_path / "out"
+    song.touch()
+    assert cli.main(["separate", str(song), "-o", str(out)]) == 0
+    assert (out / "song - vocals.wav").read_bytes() == b"fixture"
+
+
+def test_desktop_main_hands_off_to_a_valid_instance(tmp_path, monkeypatch):
+    instance = paths.instance_file()
+    instance.parent.mkdir(parents=True, exist_ok=True)
+    instance.write_text(json.dumps({"pid": 42, "port": 32123, "token": "test-token"}))
+    calls = []
+
+    class App:
+        def __init__(self, host, *, timeout):
+            calls.append((host, timeout))
+
+        def request(self, method, url, body, headers):
+            calls.append((method, url, json.loads(body), headers["x-split-token"]))
+
+        def getresponse(self):
+            response = io.BytesIO()
+            response.status = 200
+            return response
+
+        def close(self):
+            calls.append("closed")
+
+    monkeypatch.setattr(http.client, "HTTPConnection", App)
+    song = tmp_path / "song.wav"
+    song.touch()
+    assert desktop.main([str(song)]) == 0
+    assert calls == [
+        ("127.0.0.1:32123", 3),
+        ("POST", "/api/focus", {"paths": [str(song.resolve())]}, "test-token"),
+        "closed",
+    ]
+
+
 def test_cli_counts_the_same_statuses_as_active_as_the_queue():
     from split import jobs
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import json
 import os
 import shutil
 import sys
@@ -42,6 +43,21 @@ def data_root() -> Path:
 def instance_file() -> Path:
     """Where the open desktop app leaves its port and token."""
     return data_root() / "instance.json"
+
+
+def read_instance_endpoint() -> tuple[int, str | None] | None:
+    """Read one desktop instance snapshot, ignoring missing or malformed records."""
+    try:
+        info = json.loads(instance_file().read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(info, dict):
+        return None
+    port = info.get("port")
+    if type(port) is not int or not 1 <= port <= 65535:
+        return None
+    token = info.get("token")
+    return port, token if isinstance(token, str) and token else None
 
 
 def models_dir(*, create: bool = True) -> Path:
