@@ -29,17 +29,22 @@ export function* uploadGroups(files) {
 // Queue snapshots don't change the input list. Keep the existing buttons
 // (including keyboard focus) and only touch the rows that actually change.
 export class StagedList {
-  constructor(list, title, onRemove) {
+  constructor(list, title, onRemove, emptyFocus) {
     this.list = list;
     this.title = title;
     this.rows = new Map();
     this.updateTitle();
     list.addEventListener("click", (event) => {
-      const row = event.target.closest("button")?.parentElement;
+      const button = event.target.closest("button");
+      const row = button?.parentElement;
       if (!this.rows.delete(row)) return;
+      // Enter on the page submits the batch. Keep it on Remove while files remain.
+      const wasFocused = list.ownerDocument.activeElement === button;
+      const neighbor = row.nextElementSibling ?? row.previousElementSibling;
       row.remove();
       this.updateTitle();
       onRemove();
+      if (wasFocused) (neighbor?.querySelector("button") ?? emptyFocus).focus();
     });
   }
 

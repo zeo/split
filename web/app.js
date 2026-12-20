@@ -409,7 +409,7 @@ $("lead-back").addEventListener("change", (event) => {
 
 /* staging */
 
-const staged = new StagedList($("staged-list"), $("staged-title"), renderStage);
+const staged = new StagedList($("staged-list"), $("staged-title"), renderStage, $("add-files"));
 
 function stage(items) {
   staged.add(items);

@@ -5,6 +5,10 @@ import { StagedList, bindJobRows, pauseAction, pauseText, queuePauses, queueProg
 
 function fixture() {
   const children = new Set();
+  const sibling = (row, offset) => {
+    const rows = [...children];
+    return rows[rows.indexOf(row) + offset] ?? null;
+  };
   const list = {
     ownerDocument: {
       createElement(tag) {
@@ -13,7 +17,14 @@ function fixture() {
           append(name, button) { this.name = name; this.button = button; button.parentElement = this; },
           closest(selector) { return selector === tag ? this : null; },
           click() { list.click({ target: this }); },
-          remove() { children.delete(this); },
+          get nextElementSibling() { return sibling(this, 1); },
+          get previousElementSibling() { return sibling(this, -1); },
+          querySelector(selector) { return selector === "button" ? this.button : null; },
+          focus() { list.ownerDocument.activeElement = this; },
+          remove() {
+            if (list.ownerDocument.activeElement === this.button) list.ownerDocument.activeElement = null;
+            children.delete(this);
+          },
         };
       },
     },
@@ -23,8 +34,9 @@ function fixture() {
   };
   const title = {};
   const actions = [];
-  const staged = new StagedList(list, title, () => actions.push(staged.items()));
-  return { staged, rows: () => [...children], title, actions };
+  const picker = list.ownerDocument.createElement("button");
+  const staged = new StagedList(list, title, () => actions.push(staged.items()), picker);
+  return { staged, rows: () => [...children], title, actions, picker, doc: list.ownerDocument };
 }
 
 test("staging and removing preserve other rows, their order and the remove button", () => {
@@ -50,6 +62,28 @@ test("staging and removing preserve other rows, their order and the remove butto
   second.button.click();
   assert.equal(title.textContent, "0 files ready");
   assert.deepEqual(rows(), []);
+});
+
+test("removing the focused file keeps keyboard focus on the next, previous, or choose-files button", () => {
+  const { staged, rows, picker, doc } = fixture();
+  staged.add(["one", "two", "three", "four"].map((key) => ({ key, name: key })));
+  const [one, two, three, four] = rows();
+  two.button.focus();
+  for (const [remove, next] of [[two, three.button], [three, four.button], [four, one.button], [one, picker]]) {
+    remove.button.click();
+    assert.ok(doc.activeElement === next, "focus follows the removed row");
+  }
+  assert.equal(staged.size, 0);
+});
+
+test("removing a file does not move focus from another control", () => {
+  const { staged, rows, picker, doc } = fixture();
+  staged.add(["one", "two"].map((key) => ({ key, name: key })));
+  const [one, two] = rows();
+  picker.focus();
+  two.button.click();
+  one.button.click();
+  assert.equal(doc.activeElement, picker);
 });
 
 test("multipart groups bound the local spool without splitting, reordering or losing files", () => {
