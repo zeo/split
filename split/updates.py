@@ -58,10 +58,21 @@ def _run(exe: Path, *args: str) -> subprocess.CompletedProcess:
 
 def _receipts(exe: Path) -> list[dict]:
     status = _run(exe, "status", APP, "--json")
+    if status.returncode != 0:
+        return []
     try:
-        return json.loads(status.stdout or "[]") if status.returncode == 0 else []
+        data = json.loads(status.stdout)
     except ValueError:
         return []
+    if not isinstance(data, list):
+        return []
+    return [
+        item
+        for item in data
+        if isinstance(item, dict)
+        and isinstance(item.get("install_root"), str)
+        and item["install_root"].strip()
+    ]
 
 
 def check(candidates: list[Path] | None = None) -> dict:
@@ -78,10 +89,18 @@ def check(candidates: list[Path] | None = None) -> dict:
     if release.returncode != 0:
         reason = (release.stderr.strip().splitlines() or ["the update check failed"])[-1]
         raise UpdateError(reason)
-    data = json.loads(release.stdout)
+    invalid_release = "The rot installer returned an invalid Split release response"
+    try:
+        data = json.loads(release.stdout)
+    except ValueError as exc:
+        raise UpdateError(invalid_release) from exc
+    version = data.get("version") if isinstance(data, dict) else None
+    if not isinstance(version, str) or not version.strip():
+        raise UpdateError(invalid_release)
+    notes = data.get("notes")
     return {
-        "version": str(data["version"]),
-        "notes": data.get("notes") or "",
+        "version": version,
+        "notes": notes if isinstance(notes, str) else "",
         "root": receipts[0]["install_root"],
         "exe": exe,
     }

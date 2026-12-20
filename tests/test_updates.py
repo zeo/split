@@ -75,6 +75,53 @@ def test_refresh_flags_a_newer_release_and_reports_change(installer):
     assert changes == [1]
 
 
+@pytest.mark.parametrize("reply", ["null", "[]", "false", '{"version": 123}', '{"version": ""}'])
+def test_refresh_reports_an_invalid_release_without_losing_future_checks(installer, reply):
+    _, replies, _ = installer
+    changes = []
+    tracker = updates.Updates(enabled=False, on_change=lambda: changes.append(1))
+    replies["check"] = answer(reply)
+
+    first = tracker.refresh()
+    assert first["available"] is False and first["version"] is None
+    assert "invalid Split release response" in first["error"]
+
+    replies["check"] = answer(json.dumps({"version": "9.0.0", "notes": "available now"}))
+    assert tracker.refresh() == {
+        "available": True,
+        "version": "9.0.0",
+        "notes": "available now",
+        "error": None,
+    }
+    assert changes == [1, 1]
+
+
+@pytest.mark.parametrize("reply", ['{"install_root":"wrong"}', "[null]", '[{"install_root":123}]'])
+def test_check_tries_next_installer_when_first_receipt_cannot_describe_an_installation(
+    monkeypatch, tmp_path, reply
+):
+    first, second = tmp_path / "shared.exe", tmp_path / "personal.exe"
+    calls = []
+
+    def run(exe, command, *args):
+        calls.append((exe, command))
+        if exe == first:
+            assert command == "status", "a bad receipt must not select this installer"
+            return answer(reply)
+        if command == "status":
+            return answer(json.dumps(RECEIPT))
+        return answer(json.dumps({"version": "9.0.0", "notes": "working installer"}))
+
+    monkeypatch.setattr(updates, "_run", run)
+    assert updates.check([first, second]) == {
+        "version": "9.0.0",
+        "notes": "working installer",
+        "root": RECEIPT[0]["install_root"],
+        "exe": second,
+    }
+    assert calls == [(first, "status"), (second, "status"), (second, "check")]
+
+
 def test_refresh_without_an_installer_stays_quiet(monkeypatch):
     monkeypatch.setattr(updates, "installers", lambda: [])
     state = updates.Updates(enabled=False).refresh()
