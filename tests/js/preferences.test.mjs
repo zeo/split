@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 let loads = 0;
 
-async function startPage(t, storage) {
+async function startPage(t, storage, hash = "") {
   function mockGlobal(name, descriptor) {
     const original = Object.getOwnPropertyDescriptor(globalThis, name);
     Object.defineProperty(globalThis, name, { configurable: true, ...descriptor });
@@ -14,15 +14,19 @@ async function startPage(t, storage) {
   }
 
   const elements = new Map();
-  const element = () => ({
-    children: [],
-    events: new Map(),
-    dataset: {},
-    addEventListener(type, handler) { this.events.set(type, handler); },
-    append(...children) { this.children.push(...children); },
-    replaceChildren(...children) { this.children = children; },
-    setAttribute() {},
-  });
+  const element = () => {
+    const attributes = new Map();
+    return {
+      children: [],
+      events: new Map(),
+      dataset: {},
+      addEventListener(type, handler) { this.events.set(type, handler); },
+      append(...children) { this.children.push(...children); },
+      replaceChildren(...children) { this.children = children; },
+      setAttribute(key, value) { attributes.set(key, value); },
+      getAttribute(key) { return attributes.get(key) ?? null; },
+    };
+  };
   const doc = {
     addEventListener() {},
     createElement: element,
@@ -37,9 +41,13 @@ async function startPage(t, storage) {
   const requests = [];
   mockGlobal("window", { value: { addEventListener() {} } });
   mockGlobal("document", { value: doc });
-  mockGlobal("location", { value: { hash: "" } });
+  mockGlobal("location", { value: { hash } });
   mockGlobal("localStorage", storage);
-  mockGlobal("matchMedia", { value: () => ({ matches: false, addEventListener() {} }) });
+  let systemDark = false, change;
+  mockGlobal("matchMedia", { value: () => ({
+    get matches() { return systemDark; },
+    addEventListener(event, handler) { if (event === "change") change = handler; },
+  }) });
   mockGlobal("fetch", { value: (url) => {
     requests.push(url);
     // Verify that the real UI reaches boot without making any network request.
@@ -49,11 +57,18 @@ async function startPage(t, storage) {
   await import(`../../web/app.js?mock-page=${++loads}`);
   assert.deepEqual(requests, ["/api/system", "/api/catalog"]);
   assert.ok(elements.get("go").events.has("click"));
+  const themeButtons = () => elements.get("theme-pick").children;
   return {
     theme: () => doc.documentElement.dataset.theme,
+    themeButtons,
+    selectedTheme: () => themeButtons().find((button) => button.getAttribute("aria-checked") === "true")?.textContent,
     chooseTheme(label) {
-      const button = elements.get("theme-pick").children.find((item) => item.textContent === label);
+      const button = themeButtons().find((item) => item.textContent === label);
       button.events.get("click")({ currentTarget: button });
+    },
+    setSystemTheme(dark) {
+      systemDark = dark;
+      change();
     },
   };
 }
@@ -93,4 +108,26 @@ test("a working store still loads and saves the real page theme", async (t) => {
   page.chooseTheme("Light");
   assert.equal(page.theme(), "light");
   assert.equal(entries.get("split.theme"), "light");
+});
+
+test("the Look radio buttons stay attached when picking a theme or following system appearance", async (t) => {
+  const page = await startPage(t, { value: { getItem: () => null, setItem() {} } });
+  const buttons = [...page.themeButtons()];
+  assert.equal(page.selectedTheme(), "System");
+  page.chooseTheme("Light");
+  assert.equal(page.selectedTheme(), "Light");
+  page.setSystemTheme(true);
+  assert.equal(page.theme(), "light");
+  page.chooseTheme("System");
+  assert.equal(page.selectedTheme(), "System");
+  assert.equal(page.theme(), "dark");
+  page.setSystemTheme(false);
+  assert.equal(page.theme(), "light");
+  assert.ok(page.themeButtons().every((button, index) => button === buttons[index]), "keyboard focus keeps the same radio buttons");
+});
+
+test("a link theme is selected before the Look controls are mounted", async (t) => {
+  const page = await startPage(t, { value: { getItem: (key) => key === "split.theme" ? "light" : null } }, "#theme=dark");
+  assert.equal(page.selectedTheme(), "Dark");
+  assert.equal(page.theme(), "dark");
 });

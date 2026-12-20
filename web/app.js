@@ -1160,18 +1160,26 @@ $("seg-models").addEventListener("click", openModels);
 
 const THEMES = [{ id: "system", label: "System" }, { id: "dark", label: "Dark" }, { id: "light", label: "Light" }];
 const look = { theme: readPreference("split.theme") || "system" };
+const systemLook = matchMedia("(prefers-color-scheme: dark)");
 
 function applyLook() {
-  const dark = look.theme === "dark" || (look.theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+  const dark = look.theme === "dark" || (look.theme === "system" && systemLook.matches);
   document.documentElement.dataset.theme = dark ? "dark" : "light";
   for (const lane of state.session?.lanes ?? []) lane.draw();
-  radio($("theme-pick"), THEMES, look.theme, (id) => {
+}
+
+function initLook() {
+  const choices = $("theme-pick");
+  radio(choices, THEMES, look.theme, (id, button) => {
     look.theme = id;
     writePreference("split.theme", id);
+    checkRadio(choices, button);
     applyLook();
   });
+  applyLook();
 }
-matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyLook);
+
+systemLook.addEventListener("change", applyLook);
 $("open-look").addEventListener("click", () => $("look-sheet").showModal());
 
 /* help */
@@ -1485,7 +1493,7 @@ function readLink() {
 
 async function boot() {
   readLink();
-  applyLook();
+  initLook();
   const [system] = await Promise.all([api.get("/api/system"), refreshCatalog()]);
   $("version").textContent = `v${system.version}`;
   $("data-dir").textContent = system.data_dir;
