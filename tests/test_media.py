@@ -328,7 +328,8 @@ def test_waveform_json_keeps_python_rounding_and_nonfinite_values(tmp_path):
     sf.write(wav, data, 44100, subtype="FLOAT")
     expected = [round(abs(value), 4) for value in data.tolist()]
     media.write_peaks(wav, dest)
-    assert dest.read_text() == waveform_text({"duration": len(data) / 44100, "peak": expected, "rms": expected})
+    shaped = {"duration": len(data) / 44100, "peak": expected, "rms": expected}
+    assert dest.read_text() == waveform_text(shaped)
 
 
 def test_waveform_reads_multiple_buckets_in_bounded_blocks(tmp_path, monkeypatch):
