@@ -603,6 +603,8 @@ def test_export_retries_the_whole_set_if_a_name_is_taken_midway(client, tmp_path
 
 
 def test_export_continues_after_short_reads(client, tmp_path, monkeypatch):
+    # Exercise short Python reads even on filesystems with kernel copies.
+    monkeypatch.setattr(server.paths.os, "copy_file_range", None, raising=False)
     spec = {"paths": [str(song_in(tmp_path, "Song.wav"))], "task": "vocals", "stems": ["vocals"]}
     job = wait_for(client.jobs, authed(client, "POST", "/api/jobs", json=spec).json()["jobs"][0]["id"])
     source = client.jobs.job_dir(job["id"]) / job["outputs"]["vocals"]
@@ -635,6 +637,8 @@ def test_export_continues_after_short_reads(client, tmp_path, monkeypatch):
 
 
 def test_failed_export_cleans_up_only_this_songs_files(client, tmp_path, monkeypatch):
+    # This failure is injected at Python's write; kernel rollback has its own test.
+    monkeypatch.setattr(server.paths.os, "copy_file_range", None, raising=False)
     song = song_in(tmp_path, "Song.wav")
     spec = {"paths": [str(song)], "task": "vocals"}
     job = wait_for(client.jobs, authed(client, "POST", "/api/jobs", json=spec).json()["jobs"][0]["id"])
