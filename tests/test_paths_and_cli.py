@@ -1,8 +1,10 @@
+import errno
 import hashlib
 import http.client
 import http.server
 import io
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -163,6 +165,62 @@ def test_cli_rejects_an_output_file_before_loading_models(tmp_path, monkeypatch,
     assert cli.main(["separate", str(song), "-o", str(song)]) == 2
     assert "output folder" in capsys.readouterr().err
     assert song.read_bytes() == b"input"
+
+
+@pytest.mark.parametrize("unsupported", [None, errno.EXDEV, errno.EOPNOTSUPP])
+def test_export_file_copy_continues_after_a_short_kernel_copy(tmp_path, monkeypatch, unsupported):
+    source_dir = tmp_path / "source"
+    source_dir.mkdir()
+    original = bytes(range(251)) * 3000
+    source = source_dir / "vocals.wav"
+    source.write_bytes(original)
+    occupied = tmp_path / "song - vocals.wav"
+    occupied.write_bytes(b"existing file")
+    calls = []
+
+    def copy_range(src, dst, count):
+        calls.append(count)
+        if len(calls) == 1:
+            return os.write(dst, os.read(src, 73))
+        if unsupported is not None:
+            raise OSError(unsupported, "kernel copy unavailable")
+        return 0  # Some filesystems give up before EOF without setting errno.
+
+    monkeypatch.setattr(paths.os, "copy_file_range", copy_range, raising=False)
+    targets = paths.export_stems(source_dir, {"vocals": source.name}, tmp_path, "song", "wav")
+    exported = targets["vocals"]
+    assert calls == [16 << 20, 16 << 20]
+    assert exported.name == "song (2) - vocals.wav"
+    assert exported.read_bytes() == original
+    assert occupied.read_bytes() == b"existing file"
+    exported.write_bytes(b"changed the exported file")
+    assert source.read_bytes() == original
+
+
+def test_export_kernel_copy_rolls_back_the_song_on_a_write_failure(tmp_path, monkeypatch):
+    source_dir = tmp_path / "source"
+    source_dir.mkdir()
+    sources = {"vocals": "v.wav", "drums": "d.wav"}
+    for stem, name in sources.items():
+        (source_dir / name).write_bytes(stem.encode())
+    calls = 0
+
+    def copy_range(src, dst, count):
+        nonlocal calls
+        calls += 1
+        if calls < 3:
+            return os.write(dst, os.read(src, count))
+        if calls == 3:
+            return os.write(dst, os.read(src, 1))
+        raise OSError(errno.ENOSPC, "disk full")
+
+    monkeypatch.setattr(paths.os, "copy_file_range", copy_range, raising=False)
+    with pytest.raises(OSError, match="disk full"):
+        paths.export_stems(source_dir, sources, tmp_path, "song", "wav")
+    assert calls == 4
+    assert list(tmp_path.iterdir()) == [source_dir]
+    for stem, name in sources.items():
+        assert (source_dir / name).read_bytes() == stem.encode()
 
 
 @pytest.mark.parametrize("copy_only", [False, True])

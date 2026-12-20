@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 import sys
@@ -151,6 +152,24 @@ def copy_audio(source, dest) -> None:
         del block  # don't hold the previous block during the next read
 
 
+def _copy_export(source, dest) -> None:
+    # Only freshly opened export files reach here. Do not call fileno() on an
+    # upload spool: it would make an in-memory upload spill to disk.
+    copy_range = getattr(os, "copy_file_range", None)
+    if copy_range is not None:
+        src, dst = source.fileno(), dest.fileno()
+        try:
+            while copy_range(src, dst, 16 << 20):
+                pass
+        except OSError as exc:
+            if exc.errno not in (errno.EXDEV, errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
+                raise
+    # Cross-device or unsupported copies may already have copied a prefix.
+    # Both descriptors are at its end. Also handle filesystems reporting
+    # zero bytes without reaching EOF.
+    copy_audio(source, dest)
+
+
 def export_stems(
     source_dir: Path,
     outputs: dict[str, str],
@@ -185,7 +204,7 @@ def export_stems(
                     break
                 rollback.callback(target.unlink, missing_ok=True)
                 with dest, source.open("rb") as src:
-                    copy_audio(src, dest)
+                    _copy_export(src, dest)
             else:
                 rollback.pop_all()
                 return targets
