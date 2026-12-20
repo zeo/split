@@ -443,8 +443,9 @@ async function stageScanned(paths) {
 }
 
 async function separate() {
-  // the button stays disabled while a submit is in flight, so a second Enter cannot queue the batch twice
-  if (!staged.size || $("go").disabled) return;
+  // Staging is available during boot, but submitting needs the catalog.
+  // The disabled button also prevents a second submission while one is in flight.
+  if (!state.catalog || !staged.size || $("go").disabled) return;
   const task = currentTask();
   const settings = { task: task.id, tier: currentTier(task).id, isolate: isolating(task), lead_back: splitting(task), mode: state.mode, stems: chosenStems(task), format: state.format };
   // Only release the exact entries submitted, even if more files arrive during the request.
@@ -1335,7 +1336,7 @@ document.addEventListener("keydown", (event) => {
   }
   // Enter on a focused control belongs to that control
   const control = target instanceof Element && target.closest("button, a, select, textarea, [tabindex]");
-  if (event.key === "Enter" && !event.repeat && !control && staged.size && !state.selected) {
+  if (event.key === "Enter" && !event.repeat && !control && !$("go").disabled && staged.size && !state.selected) {
     event.preventDefault();
     separate();
     return;
@@ -1499,6 +1500,7 @@ async function boot() {
   const [system] = await Promise.all([api.get("/api/system"), refreshCatalog()]);
   $("version").textContent = `v${system.version}`;
   $("data-dir").textContent = system.data_dir;
+  $("go").disabled = false;
   renderStage();
   if (new URLSearchParams(location.hash.slice(1)).has("still")) onSnapshot(await api.get("/api/state"));
   else subscribe(onSnapshot, onProgress);
