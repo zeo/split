@@ -8,7 +8,9 @@ import os
 import subprocess
 import sys
 import threading
+from dataclasses import replace
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 
 import pytest
 
@@ -41,16 +43,73 @@ def test_stem_names_are_numbered_until_nothing_is_overwritten(tmp_path):
     )
 
 
-def test_legacy_models_move_and_old_cache_goes(tmp_path, monkeypatch):
+def test_legacy_models_move_and_leave_unrecognized_files(tmp_path, monkeypatch):
     legacy = tmp_path / "models_cache"
     legacy.mkdir()
-    (legacy / "BS-Roformer-SW.yaml").write_text("kept")
-    (legacy / "old_model.ckpt").write_text("dropped")
+    model = "BS-Roformer-SW.yaml"
+    (legacy / model).write_text("known")
+    custom = legacy / "custom.ckpt"
+    custom.write_text("custom")
+    nested = legacy / "custom"
+    nested.mkdir()
+    (nested / model).write_text("nested")
     monkeypatch.setattr(paths, "legacy_model_dirs", lambda: [legacy])
+
     assert paths.migrate_legacy_models(catalog.file_names()) == 1
-    assert (paths.models_dir() / "BS-Roformer-SW.yaml").read_text() == "kept"
-    assert not (paths.models_dir() / "old_model.ckpt").exists()
+    assert (paths.models_dir() / model).read_text() == "known"
+    assert not (legacy / model).exists()
+    assert custom.read_text() == "custom"
+    assert (nested / model).read_text() == "nested"
+    assert paths.migrate_legacy_models(catalog.file_names()) == 0
+
+
+def test_legacy_models_leave_existing_destination_and_its_legacy_copy(tmp_path, monkeypatch):
+    legacy = tmp_path / "models_cache"
+    legacy.mkdir()
+    model = "BS-Roformer-SW.yaml"
+    (legacy / model).write_text("legacy")
+    destination = paths.models_dir() / model
+    destination.write_text("current")
+    monkeypatch.setattr(paths, "legacy_model_dirs", lambda: [legacy])
+
+    assert paths.migrate_legacy_models(catalog.file_names()) == 0
+    assert destination.read_text() == "current"
+    assert (legacy / model).read_text() == "legacy"
+
+
+def test_legacy_models_remove_drained_cache(tmp_path, monkeypatch):
+    legacy = tmp_path / "models_cache"
+    legacy.mkdir()
+    model = "BS-Roformer-SW.yaml"
+    (legacy / model).write_text("known")
+    monkeypatch.setattr(paths, "legacy_model_dirs", lambda: [legacy])
+
+    assert paths.migrate_legacy_models(catalog.file_names()) == 1
+    assert (paths.models_dir() / model).read_text() == "known"
     assert not legacy.exists()
+
+
+def test_legacy_models_leave_source_and_destination_links_alone(tmp_path, monkeypatch):
+    legacy = tmp_path / "models_cache"
+    legacy.mkdir()
+    model = "BS-Roformer-SW.yaml"
+    linked_model = "config_bs_roformer_vocals_resurrection_unwa.yaml"
+    (legacy / model).write_text("legacy")
+    custom = legacy / "custom.yaml"
+    custom.write_text("custom")
+    source_link = legacy / linked_model
+    dest_link = paths.models_dir() / model
+    try:
+        source_link.symlink_to(custom.name)
+        dest_link.symlink_to("missing.yaml")
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    monkeypatch.setattr(paths, "legacy_model_dirs", lambda: [legacy])
+
+    assert paths.migrate_legacy_models(catalog.file_names()) == 0
+    assert source_link.is_symlink() and source_link.read_text() == "custom"
+    assert dest_link.is_symlink() and not dest_link.exists()
+    assert (legacy / model).read_text() == "legacy"
 
 
 def test_weights_trust_only_matching_bytes(monkeypatch):
@@ -66,6 +125,162 @@ def test_weights_trust_only_matching_bytes(monkeypatch):
     assert weights.missing_files(model) == []
     weights.file_path(pinned).write_bytes(b"wrongs!")
     assert weights.missing_files(model) == [pinned]
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (paths.NoSpace("Downloading needs more space"), "Free some disk space"),
+        (OSError(errno.ENOSPC, "disk full"), "The model cache ran out of space"),
+        (OSError(errno.EROFS, "read-only disk"), "The model cache is read-only"),
+        (PermissionError(errno.EACCES, "permission denied"), "Check write permissions"),
+        (URLError("connection failed"), "Check your network connection"),
+        (TimeoutError("timed out"), "Check your network connection"),
+        (http.client.IncompleteRead(b"partial"), "Check your network connection"),
+        (HTTPError("https://example.com/model", 404, "missing", None, None), "unavailable"),
+        (HTTPError("https://example.com/model", 503, "busy", None, None), "Try again later"),
+    ],
+)
+def test_cli_download_reports_expected_failures(error, reason, monkeypatch, capsys):
+    requests = []
+
+    def fetch(model, report):
+        requests.append(model.id)
+        report(1, 2)
+        raise error
+
+    monkeypatch.setattr(weights, "fetch", fetch)
+    assert cli.main(["download", "leap-xe-voc", "sw"]) == 1
+    output = capsys.readouterr()
+    assert requests == ["leap-xe-voc"]
+    assert output.out.endswith("50%\n") and "ready" not in output.out
+    assert output.err.startswith(f"Could not download {catalog.MODELS['leap-xe-voc'].label}:")
+    assert reason in output.err and "Traceback" not in output.err
+
+
+def test_cli_download_reports_full_disk_before_progress(monkeypatch, capsys):
+    def fetch(model, report):
+        raise paths.NoSpace("Downloading needs about 2 GB free, and only 10 MB is left")
+
+    monkeypatch.setattr(weights, "fetch", fetch)
+    assert cli.main(["download", "leap-xe-voc"]) == 1
+    output = capsys.readouterr()
+    assert not output.out
+    assert "only 10 MB is left" in output.err and "Free some disk space" in output.err
+
+
+def test_cli_download_keeps_success_and_invalid_model_exit_codes(monkeypatch, capsys):
+    requests = []
+
+    def fetch(model, report):
+        requests.append(model.id)
+        report(1, 1)
+
+    monkeypatch.setattr(weights, "fetch", fetch)
+    assert cli.main(["download", "leap-xe-voc", "not-a-model"]) == 2
+    assert not requests
+    assert "unknown model: not-a-model" in capsys.readouterr().err
+    assert cli.main(["download", "leap-xe-voc", "sw"]) == 0
+    assert requests == ["leap-xe-voc", "sw"]
+    output = capsys.readouterr()
+    assert output.out.count(": ready\n") == 2 and not output.err
+
+
+@pytest.mark.parametrize(
+    "error", [RuntimeError("bug"), OSError(errno.EINVAL, "invalid"), BrokenPipeError("closed")]
+)
+def test_cli_download_propagates_unexpected_errors(error, monkeypatch):
+    def fetch(model, report):
+        raise error
+
+    monkeypatch.setattr(weights, "fetch", fetch)
+    with pytest.raises(type(error)) as caught:
+        cli.main(["download", "leap-xe-voc"])
+    assert caught.value is error
+
+
+def test_cli_models_preview_leaves_absent_cache_absent(isolated_home, monkeypatch, capsys):
+    monkeypatch.setattr(weights, "fetch", lambda *args: pytest.fail("preview must not download"))
+    assert cli.main(["models", "--task", "vocals", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    model = catalog.MODELS["leap-xe-voc"]
+    assert data["models"] == [model.id] and data["tier"] == "best"
+    assert data["files"] == [
+        {"name": file.name, "size_bytes": file.size, "cached": False} for file in model.files
+    ]
+    assert data["known_missing_bytes"] == data["missing_bytes"] == model.size
+    assert not isolated_home.exists()
+
+
+def test_cli_models_preview_deduplicates_and_checks_cache_without_writes(monkeypatch, capsys):
+    def item(name, payload):
+        digest = hashlib.sha256(payload).hexdigest()
+        return catalog.WeightFile(name, "https://example.com/fixture", len(payload), digest)
+
+    cached_data = b"w" * (weights.DIRECT_CHECK_LIMIT + 1)
+    good = item("valid.ckpt", cached_data)
+    bad = item("invalid.yaml", b"good")
+    missing = item("missing.ckpt", b"123456")
+    folder = paths.models_dir()
+    (folder / good.name).write_bytes(cached_data)
+    (folder / bad.name).write_bytes(b"evil")
+    (folder / f"{missing.name}.part").write_bytes(b"12")
+    before = {p.name: p.read_bytes() for p in folder.iterdir()}
+    base = catalog.MODELS["leap-xe-voc"]
+    first = replace(base, id="fixture-a", files=(good, missing))
+    second = replace(base, id="fixture-b", files=(good, bad))
+    monkeypatch.setitem(catalog.MODELS, first.id, first)
+    monkeypatch.setitem(catalog.MODELS, second.id, second)
+    task = catalog.TASKS["denoise"]
+    tier = replace(
+        task.tier("strong"),
+        steps=(catalog.Step((first.id, second.id), {}), catalog.Step((first.id,), {})),
+    )
+    monkeypatch.setitem(catalog.TASKS, task.id, replace(task, tiers=(tier,)))
+    monkeypatch.setattr(weights, "_remember", lambda *args: pytest.fail("preview must not stamp the ledger"))
+    monkeypatch.setattr(weights, "fetch", lambda *args: pytest.fail("preview must not download"))
+    assert cli.main(["models", "--task", task.id, "--tier", "Aggressive", "--json"]) == 0
+
+    data = json.loads(capsys.readouterr().out)
+    assert data["models"] == [first.id, second.id] and data["tier"] == tier.id
+    assert data["files"] == [
+        {"name": good.name, "size_bytes": good.size, "cached": True},
+        {"name": missing.name, "size_bytes": missing.size, "cached": False},
+        {"name": bad.name, "size_bytes": bad.size, "cached": False},
+    ]
+    assert data["known_missing_bytes"] == data["missing_bytes"] == missing.size + bad.size
+    assert {p.name: p.read_bytes() for p in folder.iterdir()} == before
+
+
+def test_cli_models_preview_keeps_total_unknown_when_a_size_is_missing(monkeypatch, capsys):
+    model = catalog.MODELS["leap-xe-voc"]
+    unknown = catalog.WeightFile("unknown.ckpt", "https://example.com/fixture", 0, "")
+    monkeypatch.setitem(catalog.MODELS, model.id, replace(model, files=(*model.files, unknown)))
+    assert cli.main(["models", "-t", "vocals", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["files"][-1] == {"name": unknown.name, "size_bytes": None, "cached": None}
+    assert data["known_missing_bytes"] == model.size
+    assert data["missing_bytes"] is None
+    assert cli.main(["models", "-t", "vocals"]) == 0
+    assert "total unknown" in capsys.readouterr().out
+
+
+def test_cli_models_preview_rejects_bad_tier_before_reading_cache(monkeypatch, capsys):
+    monkeypatch.setattr(weights, "cached_files", lambda *args: pytest.fail("invalid tier accessed cache"))
+    assert cli.main(["models", "--tier", "best"]) == 2
+    assert "requires --task" in capsys.readouterr().err
+    assert cli.main(["models", "--task", "vocals", "--tier", "invalid"]) == 2
+    assert "Vocals tiers are:" in capsys.readouterr().err
+
+
+def test_cli_models_json_and_download_keep_existing_interfaces(monkeypatch, capsys):
+    monkeypatch.setattr(weights, "status", lambda: {})
+    assert cli.main(["models", "--json"]) == 0
+    assert set(json.loads(capsys.readouterr().out)) == {"tasks", "models"}
+    models = []
+    monkeypatch.setattr(weights, "fetch", lambda model, progress: models.append(model.id))
+    assert cli.main(["download", "leap-xe-voc"]) == 0
+    assert models == ["leap-xe-voc"] and ": ready" in capsys.readouterr().out
 
 
 def test_cli_lists_models(capsys):
@@ -131,7 +346,7 @@ def test_cli_rejects_unknown_tier(tmp_path):
 def test_cli_takes_tier_labels_from_the_app(tmp_path, monkeypatch, capsys):
     song = tmp_path / "a.wav"
     song.write_bytes(b"x")
-    monkeypatch.setattr(media, "collect", lambda inputs: [])
+    monkeypatch.setattr(media, "collect", lambda inputs, **kwargs: [])
     assert cli.main(["separate", str(song), "--task", "denoise", "--tier", "Aggressive"]) == 2
     assert "no audio" in capsys.readouterr().err
     assert cli.main(["separate", str(song), "--task", "denoise", "--tier", "loud"]) == 2
@@ -165,6 +380,40 @@ def test_cli_rejects_an_output_file_before_loading_models(tmp_path, monkeypatch,
     assert cli.main(["separate", str(song), "-o", str(song)]) == 2
     assert "output folder" in capsys.readouterr().err
     assert song.read_bytes() == b"input"
+
+
+def test_cli_folder_runs_do_not_pick_up_stems(tmp_path, monkeypatch):
+    from split import engine
+
+    sources = []
+
+    class Runner:
+        def __init__(self):
+            self.device = {"name": "CPU"}
+
+        def separate(self, request, emit):
+            sources.append(Path(request["source"]))
+            (Path(request["job_dir"]) / "vocals.wav").write_bytes(b"vocals")
+            return {"outputs": {"vocals": "vocals.wav"}}
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(engine, "Runner", Runner)
+    song = Path("song.wav")
+    song.touch()
+    for _ in range(2):
+        assert cli.main(["separate", "."]) == 0
+    assert sources == [song, song]
+    assert {p.name for p in Path("stems").iterdir()} == {"song - vocals.wav", "song (2) - vocals.wav"}
+
+
+def test_cli_rejects_folder_input_that_is_also_output(tmp_path, monkeypatch, capsys):
+    from split import engine
+
+    (tmp_path / "song.wav").touch()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(engine, "Runner", lambda: pytest.fail("should not start the engine"))
+    assert cli.main(["separate", ".", "-o", str(tmp_path)]) == 2
+    assert "Choose a different output folder or pass individual files" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("unsupported", [None, errno.EXDEV, errno.EOPNOTSUPP])
@@ -277,6 +526,70 @@ def test_cli_lead_back_widens_the_vocal_stems(tmp_path, capsys):
     assert "lead, back, instrumental" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("task", "flag", "supported"),
+    [
+        ("band6", "--lead-back", "vocals"),
+        ("karaoke", "--lead-back", "vocals"),
+        ("dereverb", "--lead-back", "vocals"),
+        ("vocals", "--isolate", "dereverb, denoise"),
+        ("crowd", "--isolate", "dereverb, denoise"),
+    ],
+)
+def test_cli_rejects_unsupported_task_option_before_discovery(
+    task, flag, supported, tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(media, "collect", lambda *args: pytest.fail("should not discover inputs"))
+    out = tmp_path / "out"
+    assert cli.main(["separate", str(tmp_path), "--task", task, flag, "-o", str(out)]) == 2
+    assert capsys.readouterr().err == (
+        f"{catalog.TASKS[task].label} does not support {flag}. Supported tasks: {supported}.\n"
+    )
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    ("options", "task", "stems"),
+    [
+        ([], "vocals", ["vocals", "instrumental"]),
+        (["--lead-back", "--tier", "ultra", "--mode", "clear"], "vocals", ["lead", "back", "instrumental"]),
+        (["--task", "dereverb", "--isolate"], "dereverb", ["dry", "reverb", "instrumental"]),
+        (["--task", "denoise", "--isolate"], "denoise", ["clean", "noise", "instrumental"]),
+        (["--task", "crowd"], "crowd", ["clean", "crowd"]),
+    ],
+)
+def test_cli_accepts_supported_task_options(options, task, stems, tmp_path, monkeypatch):
+    from split import engine
+
+    requests = []
+
+    class Runner:
+        def __init__(self):
+            self.device = {"name": "CPU"}
+
+        def separate(self, request, emit):
+            requests.append(request)
+            work = Path(request["job_dir"])
+            outputs = {stem: f"{stem}.wav" for stem in request["stems"]}
+            for name in outputs.values():
+                (work / name).write_bytes(b"fixture")
+            return {"outputs": outputs}
+
+    monkeypatch.setattr(engine, "Runner", Runner)
+    song = tmp_path / "song.wav"
+    song.touch()
+    out = tmp_path / "out"
+    assert cli.main(["separate", str(song), "-o", str(out), *options]) == 0
+    assert len(requests) == 1
+    request = requests[0]
+    assert request["task"] == task and request["stems"] == stems
+    assert request["lead_back"] is ("--lead-back" in options)
+    assert request["isolate"] is ("--isolate" in options)
+    assert request["mode"] == ("clear" if "--mode" in options else "balanced")
+    assert request["tier"] == ("ultra" if "--tier" in options else catalog.TASKS[task].default_tier)
+    assert {p.name for p in out.iterdir()} == {f"song - {stem}.wav" for stem in stems}
+
+
 def test_cli_waits_its_turn_while_the_app_is_separating(tmp_path, monkeypatch, capsys):
     statuses = ["running"]
 
@@ -296,7 +609,7 @@ def test_cli_waits_its_turn_while_the_app_is_separating(tmp_path, monkeypatch, c
     monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
     monkeypatch.delenv("no_proxy", raising=False)
     monkeypatch.delenv("NO_PROXY", raising=False)
-    monkeypatch.setattr(media, "collect", lambda inputs: [song])
+    monkeypatch.setattr(media, "collect", lambda inputs, **kwargs: [song])
     monkeypatch.setattr(cli.paths, "expose_ffmpeg", lambda: (_ for _ in ()).throw(RuntimeError("ran")))
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), State) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()

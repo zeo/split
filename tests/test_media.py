@@ -91,6 +91,24 @@ def test_collect_scans_each_folder_once_with_sorted_media_and_explicit_files(tmp
     assert scans == [tmp_path, folder]
 
 
+def test_collect_skips_nested_output_but_accepts_explicit_stem(tmp_path, monkeypatch):
+    out = tmp_path / "exports" / "stems"
+    out.mkdir(parents=True)
+    original, other, stem = tmp_path / "a.wav", out.parent / "b.flac", out / "vocal.wav"
+    for file in (original, other, stem, out / "instrumental.wav"):
+        file.touch()
+
+    scan = media.os.scandir
+
+    def track(path):
+        assert Path(path) != out, "excluded output directory should not be opened"
+        return scan(path)
+
+    monkeypatch.setattr(media.os, "scandir", track)
+    monkeypatch.setattr(media, "MAX_FILES", 3)
+    assert media.collect([tmp_path, stem], exclude_folder=out) == [original, other, stem]
+
+
 def test_collect_discards_partial_listings_but_propagates_file_errors(tmp_path, monkeypatch):
     song = tmp_path / "a.wav"
     song.touch()

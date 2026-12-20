@@ -34,7 +34,7 @@ Use a driver from the R580 branch or newer. Without a supported GPU split runs o
 | Denoise | clean, noise, at Mild, Normal or Aggressive | aufr33 denoise |
 | Crowd | clean, crowd | aufr33 and viperx crowd |
 
-Vocals, Instrumental and Karaoke have an Ultra tier that averages two or three models. On those tiers Clear Cut keeps only what the models agree on, for less bleed between stems; Deep Extraction keeps what any of them found, for more detail. Vocals, Instrumental and 4 stems have a Fast tier. The 4 stems task also offers **Compact** (SC-Former Small), a 40 MB download. Select it in the app or run `split separate song.flac --task band4 --tier compact`. **SubRoformer** is a separate 48 kHz four-stem option (`--tier subroformer`), a 207 MB download. A GPU is recommended. The cleanup tasks can isolate the vocal first, so de-reverb treats the voice and not the whole mix.
+Vocals, Instrumental and Karaoke have an Ultra tier that averages two or three models. On those tiers Clear Cut keeps only what the models agree on, for less bleed between stems; Deep Extraction keeps what any of them found, for more detail. Vocals, Instrumental and 4 stems have a Fast tier. The 4 stems task also offers **Compact** (SC-Former Small), a 40 MB download. Select it in the app or run `split separate song.flac --task band4 --tier compact`. **SubRoformer** is a separate 48 kHz four-stem option (`--tier subroformer`), a 207 MB download. A GPU is recommended. De-reverb and denoise can isolate vocals before cleanup so only the voice is processed. Use `--isolate` with `--task dereverb` or `--task denoise` on the command line.
 
 The models are the top downloadable entries on the [MVSEP leaderboards](https://mvsep.com/quality_checker/multisong_leaderboard) as of October 2026. On an RTX 4070 Ti a four-and-a-half-minute song takes about two minutes on Vocals.
 
@@ -51,9 +51,15 @@ split separate song.flac --task band6 --format flac --output stems
 split separate ~/Music/album --task karaoke
 split separate song.flac --lead-back --tier ultra --mode clear
 split models
+split models --task vocals --tier ultra
+split download leap-xe-voc
 ```
 
-`separate` takes files or folders, video included. `--json` prints progress for scripts.
+`separate` takes files or folders, video included. When scanning a folder, it skips the output folder (by default, `./stems`). To split a previous export, name its file directly. `--json` prints progress for scripts.
+
+Use `models` to find model IDs and `download` to fetch weights ahead of time. `download` exits with code 1 on a network or cache-storage failure and code 2 for an unknown model ID.
+
+`models --task` checks which local files are missing for the selected task and tier with its default options, without downloading or changing the cache. Sizes count whole missing files, so any resumable partial downloads may reduce what you transfer. Add `--json` for exact byte counts.
 
 The installed app carries the same commands as `split-cli.exe`, beside `split.exe` in `%LOCALAPPDATA%\Programs\split`. Add that folder to your PATH to run `split-cli separate song.flac` from any terminal. `separate` will not start while the app has songs queued or running, and exits with code 2 instead.
 

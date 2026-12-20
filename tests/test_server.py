@@ -38,6 +38,29 @@ def authed(client, method, url, **kwargs):
     return client.request(method, url, headers={"x-split-token": TOKEN}, **kwargs)
 
 
+def test_startup_migrates_known_legacy_models_without_discarding_custom_files(tmp_path, monkeypatch):
+    legacy = tmp_path / "models_cache"
+    legacy.mkdir()
+    model = "BS-Roformer-SW.yaml"
+    (legacy / model).write_text("known")
+    custom = legacy / "custom.ckpt"
+    custom.write_text("custom")
+    monkeypatch.setattr(server.paths, "legacy_model_dirs", lambda: [legacy])
+    monkeypatch.setattr(server.Jobs, "start", lambda self: None)
+    monkeypatch.setattr(server.Jobs, "stop", lambda self: None)
+    monkeypatch.setattr(server.Updates, "start", lambda self: None)
+    monkeypatch.setattr(server.Updates, "stop", lambda self: None)
+    app = create_app()
+
+    async def startup():
+        async with app.router.lifespan_context(app):
+            assert (server.paths.models_dir() / model).read_text() == "known"
+            assert not (legacy / model).exists()
+            assert custom.read_text() == "custom"
+
+    asyncio.run(startup())
+
+
 def test_index_carries_the_session_token(client):
     page = client.get("/")
     assert page.status_code == 200

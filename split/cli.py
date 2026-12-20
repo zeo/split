@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import sys
@@ -33,7 +34,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("-q", "--tier", help="quality tier; defaults to the task's best")
     run.add_argument("-s", "--stems", nargs="+", help="only write these stems")
     run.add_argument("-f", "--format", default="wav", choices=catalog.FORMATS)
-    run.add_argument("--isolate", action="store_true", help="cleanup tasks: isolate vocals first")
+    run.add_argument("--isolate", action="store_true", help="dereverb and denoise: isolate vocals first")
     run.add_argument("--lead-back", action="store_true", help="vocals: split lead and back vocals")
     run.add_argument(
         "--mode",
@@ -44,7 +45,9 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--cpu", action="store_true", help="run on the cpu even if a gpu is present")
     run.add_argument("--json", action="store_true", help="print progress as json lines")
 
-    models = commands.add_parser("models", help="list tasks, tiers and models")
+    models = commands.add_parser("models", help="list models or preview a task's model files")
+    models.add_argument("--task", "-t", choices=list(catalog.TASKS), help="preview the full task recipe")
+    models.add_argument("--tier", "-q", help="preview quality tier; requires --task")
     models.add_argument("--json", action="store_true")
 
     fetch = commands.add_parser("download", help="download model weights ahead of time")
@@ -80,7 +83,77 @@ def _list(as_json: bool) -> int:
     return 0
 
 
+def _tier_id(task: catalog.Task, tier: str | None) -> str | None:
+    # The app shows tier labels, so "Aggressive" works as well as "strong"; an ID wins a clash.
+    wanted = (tier or task.default_tier).lower()
+    named = {t.label.lower(): t.id for t in task.tiers} | {t.id: t.id for t in task.tiers}
+    if wanted not in named:
+        print(f"{task.label} tiers are: {', '.join(t.id for t in task.tiers)}", file=sys.stderr)
+        return None
+    return named[wanted]
+
+
+def _preview(args: argparse.Namespace) -> int:
+    from . import weights
+
+    task = catalog.TASKS[args.task]
+    tier = _tier_id(task, args.tier)
+    if tier is None:
+        return 2
+    recipe = catalog.plan(task.id, tier)
+    models = list(dict.fromkeys(model for step in recipe for model in step.models))
+    files = {f.name: f for model in models for f in catalog.MODELS[model].files}
+    sized = {name: f for name, f in files.items() if isinstance(f.size, int) and f.size > 0}
+    try:
+        cached = weights.cached_files(sized.values())
+    except OSError as exc:
+        print(f"Could not read the model cache: {exc.strerror or exc}", file=sys.stderr)
+        return 1
+
+    rows = [
+        {
+            "name": name,
+            "size_bytes": f.size if name in sized else None,
+            "cached": name in cached if name in sized else None,
+        }
+        for name, f in files.items()
+    ]
+    known_missing = sum(f.size for name, f in sized.items() if name not in cached)
+    missing_bytes = known_missing if len(sized) == len(files) else None
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "task": task.id,
+                    "tier": tier,
+                    "models": models,
+                    "files": rows,
+                    "known_missing_bytes": known_missing,
+                    "missing_bytes": missing_bytes,
+                },
+                indent=2,
+            )
+        )
+    else:
+        print(f"{task.label} / {task.tier(tier).label}")
+        for row in rows:
+            if row["cached"] is None:
+                print(f"  {row['name']}: unknown size and cache status")
+            elif not row["cached"]:
+                print(f"  {row['name']}: {row['size_bytes']:,} bytes")
+        if missing_bytes is None:
+            print(f"Known missing file sizes add up to {known_missing:,} bytes; total unknown.")
+        elif missing_bytes:
+            print(f"Full size of missing files: {missing_bytes:,} bytes (before resuming partial downloads).")
+        else:
+            print("All required model files are cached.")
+    return 0
+
+
 def _download(ids: list[str]) -> int:
+    from http.client import HTTPException
+    from urllib.error import HTTPError, URLError
+
     from . import weights
 
     chosen = list(catalog.MODELS) if ids == ["all"] else ids
@@ -90,12 +163,46 @@ def _download(ids: list[str]) -> int:
         return 2
     for model_id in chosen:
         model = catalog.MODELS[model_id]
+        reported = False
 
         def report(done: int, total: int, label: str = model.label) -> None:
+            nonlocal reported
             print(f"\r{label}: {done * 100 // max(total, 1):3d}%", end="", flush=True)
+            reported = True
 
-        weights.fetch(model, report)
-        print(f"\r{model.label}: ready")
+        try:
+            weights.fetch(model, report)
+        except paths.NoSpace as exc:
+            detail = f"{exc}. Free some disk space, then try again."
+        except PermissionError:
+            detail = "Check write permissions for the model cache, then try again."
+        except HTTPError as exc:
+            if exc.code in (404, 410):
+                detail = f"The file is unavailable from the download host (HTTP {exc.code})."
+            elif exc.code in (401, 403):
+                detail = f"The host denied access (HTTP {exc.code}). Check whether the model is public."
+            else:
+                detail = f"The download host returned HTTP {exc.code}. Try again later."
+        except BrokenPipeError:
+            # A closed stdout pipe is not a failed model download.
+            raise
+        except (URLError, TimeoutError, ConnectionError, HTTPException):
+            detail = "Check your network connection, then try again."
+        except OSError as exc:
+            if exc.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)):
+                detail = "The model cache ran out of space. Free some disk space, then try again."
+            elif exc.errno == errno.EROFS:
+                detail = "The model cache is read-only. Choose a writable location, then try again."
+            else:
+                raise
+        else:
+            print(f"\r{model.label}: ready")
+            continue
+
+        if reported:
+            print(flush=True)
+        print(f"Could not download {model.label}: {detail}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -130,13 +237,17 @@ def _app_busy() -> bool:
 
 def _separate(args: argparse.Namespace) -> int:
     task = catalog.TASKS[args.task]
-    # the app shows tier labels, so "Aggressive" works as well as "strong"; an id wins a clash
-    wanted = (args.tier or task.default_tier).lower()
-    named = {t.label.lower(): t.id for t in task.tiers} | {t.id: t.id for t in task.tiers}
-    if wanted not in named:
-        print(f"{task.label} tiers are: {', '.join(t.id for t in task.tiers)}", file=sys.stderr)
+    if args.isolate and not task.isolatable:
+        supported = ", ".join(t.id for t in catalog.TASKS.values() if t.isolatable)
+        print(f"{task.label} does not support --isolate. Supported tasks: {supported}.", file=sys.stderr)
         return 2
-    tier = named[wanted]
+    if args.lead_back and not task.splittable:
+        supported = ", ".join(t.id for t in catalog.TASKS.values() if t.splittable)
+        print(f"{task.label} does not support --lead-back. Supported tasks: {supported}.", file=sys.stderr)
+        return 2
+    tier = _tier_id(task, args.tier)
+    if tier is None:
+        return 2
     allowed = task.stems_for(args.isolate, args.lead_back)
     if args.stems and not set(args.stems) <= set(allowed):
         print(f"{task.label} stems are: {', '.join(allowed)}", file=sys.stderr)
@@ -145,7 +256,7 @@ def _separate(args: argparse.Namespace) -> int:
     from . import media
 
     try:
-        inputs = media.collect(args.inputs)
+        inputs = media.collect(args.inputs, exclude_folder=args.output)
     except media.MediaError as exc:
         print(exc, file=sys.stderr)
         return 2
@@ -186,7 +297,7 @@ def _separate(args: argparse.Namespace) -> int:
                 "task": task.id,
                 "tier": tier,
                 "isolate": args.isolate,
-                "lead_back": args.lead_back and task.splittable,
+                "lead_back": args.lead_back,
                 "mode": args.mode,
                 "stems": stems,
                 "format": args.format,
@@ -221,6 +332,11 @@ def _separate(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "models":
+        if args.task is not None:
+            return _preview(args)
+        if args.tier is not None:
+            print("models --tier requires --task", file=sys.stderr)
+            return 2
         return _list(args.json)
     if args.command == "download":
         return _download(args.models)

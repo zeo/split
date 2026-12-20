@@ -6,7 +6,7 @@ import errno
 import os
 import shutil
 import sys
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from pathlib import Path
 
 PACKAGE_DIR = Path(__file__).resolve().parent
@@ -44,8 +44,9 @@ def instance_file() -> Path:
     return data_root() / "instance.json"
 
 
-def models_dir() -> Path:
-    return _ensure(data_root() / "models")
+def models_dir(*, create: bool = True) -> Path:
+    folder = data_root() / "models"
+    return _ensure(folder) if create else folder
 
 
 def jobs_dir() -> Path:
@@ -80,15 +81,22 @@ def legacy_model_dirs() -> list[Path]:
 
 
 def migrate_legacy_models(keep: set[str], target: Path | None = None) -> int:
-    """Adopt weights an older build already downloaded, then drop that old cache."""
+    """Adopt recognized weights and leave anything else in the legacy cache."""
     target = target or models_dir()
     moved = 0
     for legacy in legacy_model_dirs():
         for entry in legacy.iterdir():
-            if entry.name in keep and entry.is_file() and not (target / entry.name).exists():
-                shutil.move(entry, target / entry.name)
+            destination = target / entry.name
+            if (
+                entry.name in keep
+                and entry.is_file(follow_symlinks=False)
+                and not destination.exists(follow_symlinks=False)
+            ):
+                shutil.move(entry, destination)
                 moved += 1
-        shutil.rmtree(legacy, ignore_errors=True)
+        # A nonempty cache can still contain custom models or conflicting files.
+        with suppress(OSError):
+            legacy.rmdir()
     return moved
 
 

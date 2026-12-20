@@ -13,7 +13,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
@@ -41,16 +41,17 @@ def missing_files(model: Model, deep: bool = True) -> list[WeightFile]:
     return [f for f in model.files if not _trusted(f, deep)]
 
 
+def cached_files(files: Iterable[WeightFile]) -> set[str]:
+    """Verify local files without creating a cache or stamping its ledger."""
+    return {file.name for file in files if _trusted(file, read_only=True)}
+
+
 def status() -> dict[str, dict]:
     # Resolve the shared folder once per refresh, not once per weight and partial.
     # This display-only size check never replaces the worker's deep verification.
     folder = paths.models_dir()
 
-    def disk_size(name: str) -> int | None:
-        path = folder / name
-        return path.stat().st_size if path.is_file() else None
-
-    return _report(disk_size)
+    return _report(lambda name: _regular_size(folder / name))
 
 
 def _report(disk_size: Callable[[str], int | None]) -> dict[str, dict]:
@@ -67,6 +68,20 @@ def _report(disk_size: Callable[[str], int | None]) -> dict[str, dict]:
             "stored": size - missing + partial,
         }
     return report
+
+
+def _regular_size(path: Path | os.DirEntry[str]) -> int | None:
+    """Get file type and size from one snapshot; ignore only unavailable entries."""
+    try:
+        info = path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as exc:
+        # ERROR_CANT_RESOLVE_FILENAME is the Windows equivalent for a symlink loop.
+        if exc.errno == errno.ELOOP or getattr(exc, "winerror", None) == 1921:
+            return None
+        raise
+    return info.st_size if stat.S_ISREG(info.st_mode) else None
 
 
 def fetch(model: Model, progress: Progress | None = None) -> None:
@@ -163,33 +178,33 @@ def inventory() -> tuple[dict[str, dict], dict[str, int]]:
     spellings = None
     sizes = {}
     count = total = 0
-    with os.scandir(folder) as entries:
+    try:
+        scan = os.scandir(folder)
+    except FileNotFoundError:
+        # Another process can remove the directory after models_dir resolves it.
+        return _report(sizes.get), {"count": 0, "size": 0}
+    with scan as entries:
         for entry in entries:
             name = entry.name
             if name in keep and (name.endswith(".lock") or name == _LEDGER_NAME):
                 continue
-            try:
-                info = entry.stat()
-            except OSError:
-                # Match Path.is_file for broken links and disappearing partials.
-                path = Path(entry.path)
-                if not path.is_file():
-                    continue
-                info = path.stat()
-            if not stat.S_ISREG(info.st_mode):
+            size = _regular_size(entry)
+            if size is None:
                 continue
             if name in keep:
-                sizes[name] = info.st_size
+                sizes[name] = size
             else:
                 count += 1
-                total += info.st_size
+                total += size
                 # Preserve exact leftover names. For the model status only,
                 # let the filesystem decide if a different spelling is an alias.
                 if spellings is None:
                     spellings = {item.casefold(): item for item in keep}
                 canonical = spellings.get(name.casefold())
-                if canonical and canonical not in sizes and (folder / canonical).is_file():
-                    sizes[canonical] = (folder / canonical).stat().st_size
+                if canonical and canonical not in sizes:
+                    size = _regular_size(folder / canonical)
+                    if size is not None:
+                        sizes[canonical] = size
     return _report(sizes.get), {"count": count, "size": total}
 
 
@@ -328,9 +343,10 @@ def _ledger_path() -> Path:
     return paths.models_dir() / _LEDGER_NAME
 
 
-def _ledger() -> dict[str, list]:
+def _ledger(path: Path | None = None) -> dict[str, list]:
     try:
-        return json.loads(_ledger_path().read_text())
+        data = json.loads((path if path is not None else _ledger_path()).read_text())
+        return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
 
@@ -367,8 +383,8 @@ def _forget(file: WeightFile) -> None:
             _save_ledger(ledger)
 
 
-def _trusted(file: WeightFile, deep: bool = True) -> bool:
-    path = file_path(file)
+def _trusted(file: WeightFile, deep: bool = True, *, read_only: bool = False) -> bool:
+    path = paths.models_dir(create=False) / file.name if read_only else file_path(file)
     if not path.is_file() or path.stat().st_size != file.size:
         return False
     if not deep:
@@ -379,10 +395,12 @@ def _trusted(file: WeightFile, deep: bool = True) -> bool:
         with path.open("rb") as source:
             data = source.read(file.size + 1)
         return len(data) == file.size and hashlib.sha256(data).hexdigest() == file.sha256
-    if _ledger().get(file.name) == [*_stamp(path), file.sha256]:
+    ledger = _ledger(path.parent / _LEDGER_NAME) if read_only else _ledger()
+    if ledger.get(file.name) == [*_stamp(path), file.sha256]:
         return True
-    # files from older builds were never hashed; check them once
+    # Files from older builds may have no ledger entry.
     if _sha256(path).hexdigest() != file.sha256:
         return False
-    _remember(file)
+    if not read_only:
+        _remember(file)
     return True

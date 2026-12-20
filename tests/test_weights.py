@@ -1,9 +1,13 @@
+import errno
 import hashlib
 import http.client
 import io
 import json
 import multiprocessing
+from contextlib import contextmanager
 from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -191,6 +195,109 @@ def test_status_resolves_one_live_model_folder_per_refresh(tmp_path, monkeypatch
     folder.mkdir()
     assert weights.status()["tiny"]["stored"] == 0
     assert calls == [tmp_path, tmp_path, folder]
+
+
+@pytest.mark.parametrize("which", ["file", "partial", "alias"])
+def test_cache_listing_uses_one_snapshot_when_weight_disappears(monkeypatch, which):
+    folder = weights.paths.models_dir()
+    file = pinned()
+    model = catalog.Model("tiny", "Tiny", "me", "roformer", (file,), {"vocals": "vocals"}, "MIT", "https://x")
+    monkeypatch.setattr(weights, "MODELS", {"tiny": model})
+    monkeypatch.setattr(weights, "file_names", lambda: {file.name})
+
+    watched = folder / (f"{file.name}.part" if which == "partial" else file.name)
+    visible = folder / file.name.upper() if which == "alias" else watched
+    data = PAYLOAD[:1000] if which == "partial" else PAYLOAD
+    visible.write_bytes(data)
+    snapshot = visible.stat()
+    original_stat = Path.stat
+    calls = []
+
+    def disappears(path, *args, **kwargs):
+        if path != watched:
+            return original_stat(path, *args, **kwargs)
+        calls.append(path)
+        if len(calls) == 1:
+            return snapshot
+        raise FileNotFoundError(errno.ENOENT, "removed while checking weight", str(path))
+
+    def report():
+        return (weights.inventory()[0] if which == "alias" else weights.status())["tiny"]
+
+    monkeypatch.setattr(Path, "stat", disappears)
+    assert report()["stored"] == len(data)
+    assert calls == [watched]
+    assert report()["stored"] == 0
+    assert calls == [watched, watched]
+
+
+def test_inventory_reports_missing_weights_when_cache_directory_disappears(monkeypatch):
+    folder = weights.paths.models_dir()
+    file = pinned()
+    model = catalog.Model("tiny", "Tiny", "me", "roformer", (file,), {"vocals": "vocals"}, "MIT", "https://x")
+    monkeypatch.setattr(weights, "MODELS", {"tiny": model})
+
+    def gone(path):
+        assert path == folder
+        raise FileNotFoundError(errno.ENOENT, "cache disappeared", str(path))
+
+    monkeypatch.setattr(weights.os, "scandir", gone)
+    report, unused = weights.inventory()
+    assert report["tiny"] == {"present": False, "size": file.size, "missing": file.size, "stored": 0}
+    assert unused == {"count": 0, "size": 0}
+
+
+def test_inventory_skips_entries_that_disappear_after_enumeration(monkeypatch):
+    folder = weights.paths.models_dir()
+
+    def gone():
+        raise FileNotFoundError(errno.ENOENT, "entry disappeared")
+
+    @contextmanager
+    def scan(path):
+        assert path == folder
+        yield [SimpleNamespace(name="vanished.ckpt", path=str(folder / "vanished.ckpt"), stat=gone)]
+
+    monkeypatch.setattr(weights.os, "scandir", scan)
+    _, unused = weights.inventory()
+    assert unused == {"count": 0, "size": 0}
+
+
+@pytest.mark.parametrize("stage", ["status", "inventory open", "inventory entry"])
+@pytest.mark.parametrize("code", [errno.EACCES, errno.EIO])
+def test_cache_listing_does_not_hide_access_and_storage_errors(monkeypatch, stage, code):
+    folder = weights.paths.models_dir()
+    file = pinned()
+    model = catalog.Model("tiny", "Tiny", "me", "roformer", (file,), {"vocals": "vocals"}, "MIT", "https://x")
+    monkeypatch.setattr(weights, "MODELS", {"tiny": model})
+    watched = folder / file.name
+    watched.write_bytes(PAYLOAD)
+    error = OSError(code, "cache failed", str(watched))
+    original_stat = Path.stat
+
+    def fail_stat(path, *args, **kwargs):
+        if path == watched:
+            raise error
+        return original_stat(path, *args, **kwargs)
+
+    def fail(*args):
+        raise error
+
+    @contextmanager
+    def scan(path):
+        assert path == folder
+        yield [SimpleNamespace(name=file.name, path=str(watched), stat=fail)]
+
+    if stage == "status":
+        monkeypatch.setattr(Path, "stat", fail_stat)
+        action = weights.status
+    else:
+        monkeypatch.setattr(weights.os, "scandir", fail if stage == "inventory open" else scan)
+        action = weights.inventory
+
+    with pytest.raises(OSError) as exc:
+        action()
+    assert exc.value is error
 
 
 def test_removing_a_stopped_download_drops_its_partial_bytes(monkeypatch):

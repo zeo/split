@@ -85,12 +85,14 @@ def _scan_folder(folder: str, remaining: int) -> tuple[list[Path], list[str]]:
     return files, children
 
 
-def _folder_files(root: Path, too_many: str) -> list[Path]:
+def _folder_files(root: Path, too_many: str, excluded: Path | None = None) -> list[Path]:
     files = []
     # Match rglob's sibling order for names tied under the case-insensitive sort.
     pending = [[str(root)]]
     while pending:
         for folder in pending.pop():
+            if excluded is not None and Path(folder) == excluded:
+                continue
             found, children = _scan_folder(folder, MAX_FILES - len(files))
             files.extend(found)
             if len(files) > MAX_FILES:
@@ -101,10 +103,11 @@ def _folder_files(root: Path, too_many: str) -> list[Path]:
     return files
 
 
-def collect(entries: Iterable[Path]) -> list[Path]:
-    """Files as given, plus every audio or video file under any folder, in name order, each file once."""
+def collect(entries: Iterable[Path], *, exclude_folder: Path | None = None) -> list[Path]:
+    """Collect explicit files and discover media in folders, optionally skipping an output subtree."""
     found: dict[str, Path] = {}
     too_many = f"That is more than {MAX_FILES} files, add them in smaller batches"
+    output = exclude_folder.resolve() if exclude_folder is not None else None
 
     def add(path: Path) -> None:
         # Keep the first spelling but not a second Path per file. Match pathlib's
@@ -116,7 +119,18 @@ def collect(entries: Iterable[Path]) -> list[Path]:
 
     for entry in entries:
         if entry.is_dir():
-            for path in _folder_files(entry, too_many):
+            excluded = None
+            if output is not None:
+                root = entry.resolve()
+                if output == root:
+                    raise MediaError(
+                        f"{entry} is also the output folder. "
+                        "Choose a different output folder or pass individual files."
+                    )
+                if output.is_relative_to(root):
+                    # Preserve the input root's spelling during the walk, including any alias.
+                    excluded = entry / output.relative_to(root)
+            for path in _folder_files(entry, too_many, excluded):
                 add(path)
         elif entry.is_file():
             add(entry)
