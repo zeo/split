@@ -11,16 +11,17 @@ const catalog = {
 };
 let loads = 0;
 
-async function startPage(t) {
-  function mock(name, value) {
-    const original = Object.getOwnPropertyDescriptor(globalThis, name);
-    Object.defineProperty(globalThis, name, { configurable: true, value });
-    t.after(() => {
-      if (original) Object.defineProperty(globalThis, name, original);
-      else delete globalThis[name];
-    });
-  }
+function mockGlobal(t, name, value) {
+  const original = Object.getOwnPropertyDescriptor(globalThis, name);
+  Object.defineProperty(globalThis, name, { configurable: true, value });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, name, original);
+    else delete globalThis[name];
+  });
+}
 
+async function startPage(t) {
+  const mock = (name, value) => mockGlobal(t, name, value);
   const elements = new Map(), doc = {};
   function node() {
     const attrs = new Map(), classes = new Set();
@@ -31,6 +32,7 @@ async function startPage(t) {
     const result = {
       ownerDocument: doc, children: [], events: new Map(), dataset: {},
       style: { setProperty() {} },
+      querySelectorAll: () => [],
       get firstChild() { return this.children[0]; },
       set innerHTML(_) { this.replaceChildren(); },
       addEventListener(type, handler) { this.events.set(type, handler); },
@@ -70,6 +72,7 @@ async function startPage(t) {
         doc.activeElement = this;
       },
       classList: {
+        add(name) { this.toggle(name, true); },
         toggle(name, on = !classes.has(name)) {
           if (on) {
             classes.add(name);
@@ -87,7 +90,8 @@ async function startPage(t) {
   };
   Object.assign(doc, {
     body: node(), documentElement: node(), createElement: node, getElementById: get,
-    querySelector: () => null, querySelectorAll: () => [], addEventListener() {},
+    querySelector: () => null, querySelectorAll: () => [], events: new Map(),
+    addEventListener(type, handler) { this.events.set(type, handler); },
     defaultView: { setInterval: () => 1, clearInterval() {} },
   });
   doc.activeElement = doc.body;
@@ -112,6 +116,7 @@ async function startPage(t) {
   const record = (id, status) => ({
     id, status, name: `${id}.wav`, task: "vocals", tier: "best", format: "wav",
     error: status === "error" ? "Could not write stems" : null,
+    ...(status === "done" ? { duration: 1, outputs: {} } : {}),
   });
   const send = (status, other) => source.onmessage({ data: JSON.stringify({
     version: ++version,
@@ -165,4 +170,33 @@ test("if both files fail, focus moves only to Retry for the focused file", async
   page.send("error", "error");
   assert.equal(page.doc.activeElement.textContent, "Retry");
   assert.ok(secondActions.contains(page.doc.activeElement));
+});
+
+test("Space in a preview does not suppress focused native controls", async (t) => {
+  const page = await startPage(t);
+  class ElementStub {
+    constructor(selector) { this.selector = selector; }
+    closest(selectors) { return selectors.split(", ").includes(this.selector) ? this : null; }
+  }
+  class InputStub extends ElementStub { type = "checkbox"; }
+  mockGlobal(t, "Element", ElementStub);
+  mockGlobal(t, "HTMLInputElement", InputStub);
+  mockGlobal(t, "requestAnimationFrame", () => 1);
+  mockGlobal(t, "ResizeObserver", class { observe() {} });
+  mockGlobal(t, "AudioContext", class { createGain() { return { connect() {} }; } });
+  page.send("done");
+  page.get("jobs").events.get("keydown")({ key: "Enter", target: page.row });
+
+  function space(target) {
+    let prevented = false;
+    page.doc.events.get("keydown")({
+      target, key: " ", code: "Space", preventDefault() { prevented = true; },
+    });
+    return prevented;
+  }
+  assert.equal(space(new InputStub("input[type=checkbox]")), false);
+  assert.equal(space(new ElementStub("button")), false);
+  assert.equal(space(new ElementStub("select")), false);
+  assert.equal(space(new ElementStub("[tabindex]")), true);
+  assert.equal(space(page.doc.body), true);
 });

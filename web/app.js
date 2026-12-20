@@ -1342,6 +1342,8 @@ document.addEventListener("keydown", (event) => {
   }
   if (!state.session) return;
   if (event.code === "Space") {
+    // Let focused controls use the browser's own Space activation.
+    if (target instanceof Element && target.closest("button, input[type=checkbox], select")) return;
     event.preventDefault();
     togglePlay();
   } else if (event.key === "Home") {
