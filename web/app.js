@@ -587,9 +587,12 @@ function fillJobRow(entry, job) {
     entry.message = text;
   }
   if (entry.status !== job.status) {
+    const hadActionFocus = entry.actions.contains(document.activeElement);
     entry.status = job.status;
     entry.row.dataset.status = job.status;
     entry.actions.replaceChildren(...jobActions(job, entry));
+    // Keep keyboard focus on this file if its old action vanished.
+    if (hadActionFocus) entry.retry?.focus({ preventScroll: true });
   }
   const paused = job.paused_at != null ? "true" : "";
   if (entry.row.dataset.paused !== paused) entry.row.dataset.paused = paused;
@@ -635,6 +638,10 @@ function renderStage(freshPreview = false) {
 
 let progressStatus = null;
 function renderProgress(job) {
+  const canRetry = job.status === "error" || job.status === "cancelled";
+  const active = document.activeElement;
+  const moveToRetry = canRetry && progressStatus !== job.status &&
+    (active === $("progress-pause") || active === $("progress-cancel"));
   setText($("progress-name"), job.name);
   setText($("progress-task"), jobRows.get(job.id)?.task.textContent ?? taskLine(job));
   const meter = $("meter");
@@ -652,14 +659,16 @@ function renderProgress(job) {
   setText($("progress-clock"), progressClock(job));
   drawPauseButton($("progress-pause"), job);
   // Two failed jobs can share a status but only one may be retrying.
-  if (progressStatus !== job.status || job.status === "error" || job.status === "cancelled") showRetry(job.id);
+  if (progressStatus !== job.status || canRetry) showRetry(job.id);
   // These controls depend on status alone, not the moving numbers.
   if (progressStatus === job.status) return;
   progressStatus = job.status;
   $("progress-error").classList.toggle("hidden", job.status !== "error");
   $("progress-cancel").classList.toggle("hidden", !["queued", "running"].includes(job.status));
-  $("progress-retry").classList.toggle("hidden", !["error", "cancelled"].includes(job.status));
+  const retry = $("progress-retry");
+  retry.classList.toggle("hidden", !canRetry);
   $("progress-copy").classList.toggle("hidden", job.status !== "error");
+  if (moveToRetry) retry.focus({ preventScroll: true });
 }
 
 // everything a bug report needs, without screenshots: the message, the setup, and the worker's traceback
