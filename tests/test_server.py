@@ -1511,6 +1511,14 @@ def test_disconnected_idle_stream_releases_its_waiter(client, monkeypatch):
     with jobs.lock:
         assert jobs.lock.wait_for(lambda: jobs.supervisor.device is not None, timeout=5)
     monkeypatch.setattr(jobs, "wait", lambda *_: pytest.fail("idle streams must not occupy executor threads"))
+    waits = []
+    wait_async = jobs.wait_async
+
+    def recorded(seen, timeout):
+        waits.append(timeout)
+        return wait_async(seen, timeout)
+
+    monkeypatch.setattr(jobs, "wait_async", recorded)
     request = AsyncMock()
     request.is_disconnected.return_value = False
     events = next(route.endpoint for route in client.app.routes if route.path == "/api/events")
@@ -1527,6 +1535,8 @@ def test_disconnected_idle_stream_releases_its_waiter(client, monkeypatch):
             with pytest.raises(asyncio.CancelledError):
                 await waiting
             assert not jobs._listeners
+            # an idle stream sleeps until something changes, never on a timer
+            assert waits and all(timeout is None for timeout in waits)
         jobs.offer(["another.wav"])
         again = (await events(request, compact=True)).body_iterator
         async with aclosing(again):

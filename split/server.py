@@ -543,11 +543,10 @@ def create_app(
                 return f"event: progress\ndata: {encode(progress)}\n\n"
 
             seen = (-1, -1)
+            # no idle comments: the host check keeps proxies out, and the response
+            # task already stops this generator when the page goes away
             while not await request.is_disconnected():
-                latest = await store().wait_async(seen, 15.0)
-                if latest == seen:
-                    yield ": idle\n\n"
-                    continue
+                latest = await store().wait_async(seen, None)
                 # a full snapshot only when the list itself changed; ticks carry the running numbers
                 if latest[0] != seen[0]:
                     previous_label = None

@@ -505,7 +505,7 @@ class Jobs:
                 self.lock.wait(timeout)
             return self.version, self.tick
 
-    async def wait_async(self, seen: tuple[int, int], timeout: float) -> tuple[int, int]:
+    async def wait_async(self, seen: tuple[int, int], timeout: float | None) -> tuple[int, int]:
         """Wait for a stream update without parking a thread after a disconnect."""
         import asyncio
 
