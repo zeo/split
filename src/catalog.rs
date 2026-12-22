@@ -178,4 +178,11 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn the_page_gets_models_in_catalog_order() {
+        let catalog = public();
+        let order: Vec<&String> = catalog["models"].as_object().unwrap().keys().collect();
+        assert_eq!(order[..2], ["resurrection-voc", "leap-xe-voc"]);
+    }
 }

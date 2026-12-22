@@ -10,7 +10,7 @@ default-run = "split"
 ceri = { git = "https://github.com/zeo/ceri.git", rev = "3058ea4477af540b977b329e7af3f88712f53ddc", default-features = false, features = ["mimalloc", "media"] }
 ring = "=0.17.14"
 serde = { version = "=1.0.230", features = ["derive"] }
-serde_json = "=1.0.157"
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 ureq = { version = "=3.4.0", default-features = false, features = ["platform-verifier", "rustls"] }
 windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Registry"] }
 

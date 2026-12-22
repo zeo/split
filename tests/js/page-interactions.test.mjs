@@ -98,7 +98,7 @@ async function startPage(t, { catalogGate, picked } = {}) {
   const listeners = {}, requests = [];
   let version = 0;
   const record = (id, status) => ({
-    id, status, name: `${id}.wav`, task: "vocals", tier: "best", format: "wav",
+    id, status, name: `${id}.wav`, task: "vocals", tier: "best", format: "wav", stems: ["vocals"],
     error: status === "error" ? "Could not write stems" : null,
     ...(status === "done" ? { duration: 1, outputs: {} } : {}),
   });

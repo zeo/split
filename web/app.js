@@ -756,7 +756,7 @@ async function whileSaving(button, save) {
 
 async function openSession(job) {
   closeSession();
-  const stems = Object.keys(job.outputs);
+  const stems = job.stems.filter((stem) => job.outputs[stem]);
   const session = { id: job.id, job, lanes: [], ready: false, waveforms: new AbortController() };
   state.session = session;
   $("session-name").textContent = job.name;
