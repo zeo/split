@@ -2,7 +2,7 @@
 
 dates are release-tag dates.
 
-## [unreleased]
+## [0.6.0] - 2026-12-22
 
 ### features
 - nine new tasks pull one instrument out of a song: strings, brass, woodwind, saxophone, flute, organ, synth, acoustic guitar or electric guitar in one stem, everything else in the other. Each uses its own 78 MB model from ZFTurbo's Mega 53 set, downloaded the first time you pick it
