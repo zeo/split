@@ -1,6 +1,10 @@
 // decoded buffers keep every stem on one sample clock; past this much audio we
 // stream through media elements instead and nudge them back into line
 const BUFFER_LIMIT_STEM_MINUTES = 60;
+// ceri refuses to decode a stereo file past this many frames, at the device's rate or the
+// file's own, whichever is higher; stems keep the rate of their song, which the page can't see
+const BUFFER_LIMIT_FRAMES = 32 * 1024 * 1024;
+const HIGHEST_FILE_RATE = 192000;
 const DRIFT_TOLERANCE = 0.035;
 
 const toGain = (db) => (db <= -60 ? 0 : 10 ** (db / 20));
@@ -114,7 +118,9 @@ export class Mixer {
     const generation = ++this.generation;
     const context = this.ensureContext();
     this.duration = duration;
-    this.mode = (duration / 60) * stems.length > BUFFER_LIMIT_STEM_MINUTES ? "media" : "buffer";
+    const tooMuch = (duration / 60) * stems.length > BUFFER_LIMIT_STEM_MINUTES;
+    const tooLong = duration * context.sampleRate > BUFFER_LIMIT_FRAMES;
+    this.mode = tooMuch || tooLong ? "media" : "buffer";
     for (const { stem } of stems) {
       const gain = context.createGain();
       const analyser = context.createAnalyser();
@@ -131,15 +137,7 @@ export class Mixer {
       if (generation !== this.generation) return;
       const channel = this.channels.get(stem);
       if (this.mode === "media") {
-        const element = new Audio();
-        // Keep ownership even if connecting the graph fails after setting the URL.
-        channel.element = element;
-        // Keep only a small head start on crowded sessions until the user
-        // picks a position or plays. Short ranges let every lane get a turn.
-        const crowded = stems.length >= 5;
-        element.preload = crowded ? "metadata" : "auto";
-        element.src = url;
-        context.createMediaElementSource(element).connect(channel.gain);
+        this.stream(channel, url, stems.length);
       } else {
         const response = await fetch(url, { signal: requests.signal });
         if (!response.ok) throw new Error(`the ${stem} track answered ${response.status}`);
@@ -175,6 +173,14 @@ export class Mixer {
         this.generation++;
         requests?.abort();
         this.releaseTracks();
+        const refused = this.mode === "buffer" && error?.name === "EncodingError";
+        if (refused && duration * HIGHEST_FILE_RATE > BUFFER_LIMIT_FRAMES) {
+          this.mode = "media";
+          for (const { stem, url } of stems) this.stream(this.channels.get(stem), url, stems.length);
+          this.applyGains();
+          this.idleAfterSilence();
+          return true;
+        }
         this.idleAfterSilence();
       }
       throw error;
@@ -185,6 +191,17 @@ export class Mixer {
     this.applyGains();
     this.idleAfterSilence();
     return true;
+  }
+
+  stream(channel, url, lanes) {
+    const element = new Audio();
+    // Keep ownership even if connecting the graph fails after setting the URL.
+    channel.element = element;
+    // Keep only a small head start on crowded sessions until the user
+    // picks a position or plays. Short ranges let every lane get a turn.
+    element.preload = lanes >= 5 ? "metadata" : "auto";
+    element.src = url;
+    this.context.createMediaElementSource(element).connect(channel.gain);
   }
 
   // Keep the device ready for quick plays and retries, but don't render

@@ -6,6 +6,7 @@ dates are release-tag dates.
 
 ### fixes
 - a finished song opens faster: stems decode more than twice as fast, and each waveform draws in 9 ms instead of 120
+- songs longer than about 11 minutes, or 6 at 96 kHz, open again; they separated fine, but the preview said "The audio did not load"
 
 ## [0.6.0] - 2026-12-22
 

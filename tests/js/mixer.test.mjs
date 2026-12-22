@@ -508,6 +508,39 @@ test("long previews still stream through media elements without fetching buffers
   }
 });
 
+test("a song past what one decode may hold streams, sooner on a faster device", async (t) => {
+  streamingPreview(t);
+  t.mock.method(globalThis, "fetch", async () => ({ ok: true, arrayBuffer: async () => "" }));
+  const tracks = ["vocals", "instrumental"].map((stem) => ({ stem, url: stem }));
+  for (const [sampleRate, duration, mode] of [
+    [48000, 690, "buffer"], [48000, 700, "media"], [96000, 340, "buffer"], [96000, 350, "media"],
+  ]) {
+    const context = mixer.ensureContext();
+    context.sampleRate = sampleRate;
+    context.decodeAudioData = async () => ({ duration });
+    context.createMediaElementSource = () => new FakeNode();
+    assert.ok(await mixer.load(tracks, duration));
+    assert.equal(mixer.mode, mode, `${duration} s at ${sampleRate} Hz`);
+  }
+});
+
+test("a decode refused for its size streams instead and keeps the mix, a short broken one fails", async (t) => {
+  const { elements } = streamingPreview(t);
+  t.mock.method(globalThis, "fetch", async (url) => ({ ok: true, arrayBuffer: async () => url }));
+  const refusal = new DOMException("Unable to decode audio data", "EncodingError");
+  const context = mixer.ensureContext();
+  context.decodeAudioData = async () => { throw refusal; };
+  context.createMediaElementSource = () => new FakeNode();
+  const tracks = ["original", "vocals"].map((stem) => ({ stem, url: stem }));
+  const loading = mixer.load(tracks, 400);
+  mixer.channels.get("original").mute = true;
+  assert.equal(await loading, true);
+  assert.equal(mixer.mode, "media");
+  assert.deepEqual(elements.map((element) => element.src), ["original", "vocals"]);
+  assert.equal(mixer.channels.get("original").mute, true);
+  await assert.rejects(mixer.load(tracks, 100), refusal);
+});
+
 function streamingPreview(t) {
   const elements = [];
   const previous = globalThis.Audio;
