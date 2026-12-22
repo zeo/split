@@ -286,6 +286,16 @@ test("meters use the entire analyser block, including a muted lane's fading tail
   assert.equal(reads, 3);
 });
 
+test("a meter looks up its block's length once, not at every sample", async () => {
+  const { analyser, scratch } = mixer.channels.get("vocals");
+  analyser.getFloatTimeDomainData = (target) => target.fill(-1);
+  let lookups = 0;
+  Object.defineProperty(scratch, "length", { get: () => (lookups++, 1024) });
+  await mixer.play();
+  assert.equal(mixer.level("vocals"), 1);
+  assert.equal(lookups, 1);
+});
+
 test("a lane queued behind another song releases its stale body without buffering it", async (t) => {
   const delayed = Promise.withResolvers();
   const ready = [];
