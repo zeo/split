@@ -2114,7 +2114,7 @@
    "source": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems",
    "scores": {},
    "note": "One stem of ZFTurbo's 53-stem model, cut out and hosted by noblebarkrr.",
-   "size": 77619966,
+   "size": 77624208,
    "stems": [
     "other",
     "strings"
@@ -2540,16 +2540,16 @@
   ],
   "mega-strings": [
    {
-    "name": "bs_mega_53stem_strings_mvsep.ckpt",
-    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_strings_mvsep.ckpt",
-    "size": 77618398,
-    "sha256": "2e8b76ff287f6127e1f3dd927b56946784d368d5a40e7f4f74b1373a647675c5"
+    "name": "bs_mega_53stem_bowed_strings_mvsep.ckpt",
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_bowed_strings_mvsep.ckpt",
+    "size": 77622628,
+    "sha256": "598a644d78dd6a385140b2134733eef42d9525805a84d55f224c80a1ca39ff61"
    },
    {
-    "name": "bs_mega_53stem_strings_mvsep_config.yaml",
-    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_strings_mvsep_config.yaml",
-    "size": 1568,
-    "sha256": "9734ce5f09a95ebc33260afc3ea48ce104898d25c4ca8eeb66ef301e4a3a6a6d"
+    "name": "bs_mega_53stem_bowed_strings_mvsep_config.yaml",
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_bowed_strings_mvsep_config.yaml",
+    "size": 1580,
+    "sha256": "0c9859194fc4a829731fc44086960148c43cb90769d28038de4087d8262ac9bc"
    }
   ],
   "mega-brass": [

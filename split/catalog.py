@@ -231,15 +231,15 @@ _PINS: dict[str, tuple[str, int, str]] = {
         1621,
         "029e5dce3abae9d9895ea19449c2b1fe749417437751676474affe255846d0de",
     ),
-    "bs_mega_53stem_strings_mvsep.ckpt": (
-        "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_strings_mvsep.ckpt",
-        77618398,
-        "2e8b76ff287f6127e1f3dd927b56946784d368d5a40e7f4f74b1373a647675c5",
+    "bs_mega_53stem_bowed_strings_mvsep.ckpt": (
+        "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_bowed_strings_mvsep.ckpt",
+        77622628,
+        "598a644d78dd6a385140b2134733eef42d9525805a84d55f224c80a1ca39ff61",
     ),
-    "bs_mega_53stem_strings_mvsep_config.yaml": (
-        "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_strings_mvsep_config.yaml",
-        1568,
-        "9734ce5f09a95ebc33260afc3ea48ce104898d25c4ca8eeb66ef301e4a3a6a6d",
+    "bs_mega_53stem_bowed_strings_mvsep_config.yaml": (
+        "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_bowed_strings_mvsep_config.yaml",
+        1580,
+        "0c9859194fc4a829731fc44086960148c43cb90769d28038de4087d8262ac9bc",
     ),
     "bs_mega_53stem_brass_mvsep.ckpt": (
         "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_brass_mvsep.ckpt",
@@ -656,13 +656,14 @@ _MODELS = [
             f"Mega 53 {name.replace('-', ' ')}",
             "Roman Solovyev (ZFTurbo)",
             "roformer",
-            _files(f"bs_mega_53stem_{name}_mvsep.ckpt", f"bs_mega_53stem_{name}_mvsep_config.yaml"),
-            {name: name, "other": "other"},
+            _files(f"bs_mega_53stem_{cut}_mvsep.ckpt", f"bs_mega_53stem_{cut}_mvsep_config.yaml"),
+            {cut: name, "other": "other"},
             "MIT",
             f"{HF}/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems",
             note="One stem of ZFTurbo's 53-stem model, cut out and hosted by noblebarkrr.",
         )
-        for name in INSTRUMENTS
+        # the "strings" cut takes guitars as well
+        for name, cut in ((name, "bowed_strings" if name == "strings" else name) for name in INSTRUMENTS)
     ),
 ]
 
