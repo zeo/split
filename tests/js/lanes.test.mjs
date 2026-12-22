@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { drawLaneWave, drawWave, formatTime, observeLanes, removeLanes, revealPlayed, rulerRenderer, rulerTicks, TimelineDrag } from "../../web/lanes.js";
+import { drawLaneWave, drawWave, formatTime, observeLanes, removeLanes, rulerRenderer, rulerTicks, snapToPixel, TimelineDrag } from "../../web/lanes.js";
 
 test("times read as minutes and seconds", () => {
   assert.equal(formatTime(0), "0:00");
@@ -9,6 +9,12 @@ test("times read as minutes and seconds", () => {
   assert.equal(formatTime(61.95, true), "1:01.9");
   assert.equal(formatTime(-3), "0:00");
   assert.equal(formatTime(undefined), "0:00");
+});
+
+test("a playhead inside one device pixel stays put", () => {
+  assert.equal(snapToPixel(100.1, 1.5), snapToPixel(100.3, 1.5));
+  assert.equal(snapToPixel(10.4), 10);
+  assert.equal(snapToPixel(10.4, 2), 10.5);
 });
 
 test("ruler labels stay at least 70px apart", () => {
@@ -93,12 +99,12 @@ function fakeObservers(t) {
 test("a resize draws only changed lanes, then refreshes their shared ruler once", (t) => {
   const observers = fakeObservers(t);
   const calls = [];
-  const lanes = [0, 1, 2].map((id) => ({ dim: {}, draw: () => calls.push(id) }));
+  const lanes = [0, 1, 2].map((id) => ({ canvas: {}, draw: () => calls.push(id) }));
   const stop = observeLanes(lanes, () => calls.push("ruler"));
   assert.equal(observers.length, 1);
   const [observer] = observers;
-  assert.deepEqual([...observer.targets], lanes.map((lane) => lane.dim));
-  const entries = lanes.map((lane) => ({ target: lane.dim }));
+  assert.deepEqual([...observer.targets], lanes.map((lane) => lane.canvas));
+  const entries = lanes.map((lane) => ({ target: lane.canvas }));
   observer.callback([entries[0], entries[2]]);
   observer.callback([entries[1]]);
   assert.deepEqual(calls, [0, 2, "ruler", 1, "ruler"]);
@@ -112,13 +118,13 @@ test("a stack resize updates the ruler even when lanes stay capped, but not afte
   const observers = fakeObservers(t);
   const stack = {};
   const calls = [];
-  const lane = { dim: {}, draw: () => calls.push("draw") };
+  const lane = { canvas: {}, draw: () => calls.push("draw") };
   const stop = observeLanes([lane], () => calls.push("ruler"), stack);
   const [observer] = observers;
   assert.ok(observer.targets.has(stack));
   observer.callback([{ target: stack }]);
   assert.deepEqual(calls, ["ruler"]);
-  observer.callback([{ target: stack }, { target: lane.dim }]);
+  observer.callback([{ target: stack }, { target: lane.canvas }]);
   assert.deepEqual(calls, ["ruler", "draw", "ruler"]);
   stop();
   observer.callback([{ target: stack }]); // the next session reuses this same stack
@@ -131,11 +137,11 @@ test("a broken lane still reports its error without blocking other lanes", (t) =
   const jobs = [];
   const calls = [];
   const failure = new Error("overlay unavailable");
-  const broken = { dim: {}, draw() { throw failure; } };
-  const working = { dim: {}, draw() { calls.push("lane"); } };
+  const broken = { canvas: {}, draw() { throw failure; } };
+  const working = { canvas: {}, draw() { calls.push("lane"); } };
   const stop = observeLanes([broken, working], () => calls.push("ruler"));
   const schedule = t.mock.method(globalThis, "queueMicrotask", (job) => jobs.push(job));
-  observers[0].callback([{ target: broken.dim }, { target: working.dim }]);
+  observers[0].callback([{ target: broken.canvas }, { target: working.canvas }]);
   schedule.mock.restore();
   assert.deepEqual(calls, ["lane", "ruler"]);
   assert.equal(jobs.length, 1);
@@ -158,77 +164,43 @@ function waveCanvas(width = 2, height = 10, dim = "0.5") {
 globalThis.window = { devicePixelRatio: 1.5 };
 globalThis.getComputedStyle = (canvas) => ({ getPropertyValue: () => canvas.dim });
 
-test("closing a session releases both waveform bitmaps before detaching each lane", () => {
+test("closing a session releases each waveform bitmap before detaching its lane", () => {
   const removed = [];
   const lanes = ["vocals", "bass"].map((stem) => {
-    const dim = waveCanvas(), lit = waveCanvas();
-    drawWave(dim, { peak: [1], rms: [0.5] }, "#abc", 0.32, lit);
-    assert.ok(dim.width && lit.width);
-    return { dim, lit, node: { remove() { removed.push([stem, dim.width, lit.width]); } } };
+    const canvas = waveCanvas();
+    drawWave(canvas, { peak: [1], rms: [0.5] }, "#abc");
+    assert.ok(canvas.width);
+    return { canvas, node: { remove() { removed.push([stem, canvas.width]); } } };
   });
   removeLanes(lanes);
-  assert.deepEqual(removed, [["vocals", 0, 0], ["bass", 0, 0]]);
+  assert.deepEqual(removed, [["vocals", 0], ["bass", 0]]);
 });
 
-test("blank lanes need no bitmaps while loading, on resize or after a seek", () => {
+test("a blank lane needs no bitmap until its waveform arrives", () => {
   for (const peaks of [null, { peak: [], rms: [] }]) {
-    const lane = { dim: waveCanvas(), lit: waveCanvas(), peaks };
-    const session = { lanes: [lane] };
-    const noColor = () => assert.fail("no colors needed until the waveform is ready");
-    drawLaneWave(lane, session.playedLayer, noColor);
-    revealPlayed(session, 50, noColor);
-    drawLaneWave(lane, session.playedLayer, noColor);
-    assert.equal(lane.dim.width, undefined);
-    assert.equal(lane.lit.width, undefined);
+    const lane = { stem: "bass", canvas: waveCanvas(), peaks };
+    drawLaneWave(lane, () => assert.fail("no colors needed until the waveform is ready"));
+    assert.equal(lane.canvas.width, undefined);
     lane.peaks = { peak: [1], rms: [0.2] };
-    drawLaneWave(lane, session.playedLayer, () => "#abc");
-    assert.equal(lane.dim.pen.paths.length, 2);
-    assert.equal(lane.lit.pen.paths.length, 2);
+    drawLaneWave(lane, (stem) => stem === "bass" ? "#abc" : "#eef");
+    assert.equal(lane.canvas.pen.paths.length, 2);
+    assert.equal(lane.canvas.pen.fillStyle, "#abc");
   }
 });
 
-test("the first seek or play reveals ready waveforms once, even when some arrive late", () => {
-  const peaks = { peak: [1, 0.1], rms: [0.2, 0.05] };
-  const makeLane = (stem, peaks) => ({ stem, peaks, dim: waveCanvas(), lit: waveCanvas() });
-  const first = makeLane("bass", peaks);
-  const late = makeLane("vocals", null);
-  const session = { lanes: [first, late] };
-  const colorOf = (stem) => stem === "bass" ? "#abc" : "#eef";
-  revealPlayed(session, 0, colorOf);
-  assert.equal(first.lit.width, undefined);
-  assert.ok(!session.playedLayer);
-  revealPlayed(session, 0.001, colorOf);
-  assert.equal(session.playedLayer, true);
-  assert.equal(first.lit.pen.fillStyle, "#abc");
-  assert.equal(first.dim.width, undefined);
-  assert.equal(late.lit.width, undefined);
-  late.peaks = peaks;
-  drawLaneWave(late, session.playedLayer, colorOf);
-  assert.deepEqual(late.lit.pen.paths, first.lit.pen.paths);
-  assert.equal(late.lit.pen.fillStyle, "#eef");
-  for (const progress of [90, 0, 1]) revealPlayed(session, progress, colorOf);
-  for (const lane of session.lanes) assert.equal(lane.lit.pen.paths.length, 2);
-});
-
-test("played and dim waveforms share geometry, not contrast or canvas state", () => {
-  const dim = waveCanvas();
-  const lit = waveCanvas(2, 10, "0.34");
+test("a waveform draws faint peaks under solid levels at the display's resolution", () => {
+  const canvas = waveCanvas(2, 10, "0.34");
   let reads = 0;
   const peaks = { peak: [0, 0, 0.5, 1], rms: [0, 0, 0, 0] };
   Object.defineProperty(peaks.peak, 0, { get() { reads++; return 0; } });
-  drawWave(dim, peaks, "#abc", 0.32, lit);
+  drawWave(canvas, peaks, "#abc");
   assert.equal(reads, 1);
-  assert.deepEqual(dim.pen.paths.map((p) => p.alpha), [0.16, 0.32]);
-  assert.deepEqual(lit.pen.paths.map((p) => p.alpha), [0.34, 1]);
-  for (const canvas of [dim, lit]) {
-    assert.deepEqual([canvas.width, canvas.height], [3, 15]);
-    assert.deepEqual(canvas.pen.transform, [1.5, 0, 0, 1.5, 0, 0]);
-    assert.deepEqual(canvas.pen.cleared, [0, 0, 2, 10]);
-    assert.equal(canvas.pen.fillStyle, "#abc");
-    assert.equal(canvas.pen.globalAlpha, 1);
-    assert.deepEqual(canvas.pen.paths[0].rects, [[0, 4.5, 1, 1], [1, 3, 1, 4]]);
-    assert.deepEqual(canvas.pen.paths[1].rects, [[0, 4.5, 1, 1], [1, 4.5, 1, 1]]);
-  }
+  assert.deepEqual(canvas.pen.paths.map((p) => p.alpha), [0.34, 1]);
+  assert.deepEqual([canvas.width, canvas.height], [3, 15]);
+  assert.deepEqual(canvas.pen.transform, [1.5, 0, 0, 1.5, 0, 0]);
+  assert.deepEqual(canvas.pen.cleared, [0, 0, 2, 10]);
+  assert.deepEqual(canvas.pen.paths[0].rects, [[0, 4.5, 1, 1], [1, 3, 1, 4]]);
+  assert.deepEqual(canvas.pen.paths[1].rects, [[0, 4.5, 1, 1], [1, 4.5, 1, 1]]);
 });
 
 test("a waveform repaint resets context once unless both pixel dimensions change", (t) => {
@@ -272,51 +244,14 @@ test("a waveform repaint resets context once unless both pixel dimensions change
 test("uneven waveform columns aggregate or repeat buckets without skipping the last", () => {
   const values = [0.2, 0.4, 0.6, 0.8, 1];
   for (const expected of [[0.2, 0.6, 1], [0.2, 0.2, 0.4, 0.6, 0.6, 0.8, 1]]) {
-    const dim = waveCanvas(expected.length, 26);
-    const lit = waveCanvas(expected.length, 26);
-    drawWave(dim, { peak: values, rms: values }, "#abc", 0.32, lit);
+    const canvas = waveCanvas(expected.length, 26);
+    drawWave(canvas, { peak: values, rms: values }, "#abc");
     const rects = expected.map((value, x) => {
       const extent = value ** 0.62 * 10;
       return [x, 13 - extent, 1, extent * 2];
     });
-    for (const canvas of [dim, lit]) {
-      for (const path of canvas.pen.paths) assert.deepEqual(path.rects, rects);
-    }
+    for (const path of canvas.pen.paths) assert.deepEqual(path.rects, rects);
   }
-});
-
-test("differently sized and hidden waveform layers still draw independently", () => {
-  const peaks = { peak: [1, 0], rms: [0.2, 0] };
-  for (const [width, height] of [[0, 10], [2, 0], [1, 10], [2, 15]]) {
-    const dim = waveCanvas(width, height);
-    const lit = waveCanvas();
-    drawWave(dim, peaks, "#abc", 0.32, lit);
-    const single = waveCanvas(width, height);
-    drawWave(single, peaks, "#abc", 0.32);
-    assert.deepEqual(dim.pen.paths, single.pen.paths);
-    assert.equal(lit.pen.paths[0].rects.length, 2);
-    assert.deepEqual(lit.pen.paths[0].rects[0], [0, 3, 1, 4]);
-  }
-});
-
-test("an unavailable overlay does not suppress the base waveform or its error", () => {
-  const dim = waveCanvas();
-  const lit = waveCanvas();
-  lit.getContext = () => null;
-  assert.throws(() => drawWave(dim, { peak: [1], rms: [1] }, "#abc", 0.32, lit), TypeError);
-  assert.equal(dim.pen.paths.length, 2);
-});
-
-test("loading clears both canvases, and a reused canvas gets two separate paints", () => {
-  const dim = waveCanvas();
-  const lit = waveCanvas();
-  drawWave(dim, null, "#abc", 0.32, lit);
-  for (const canvas of [dim, lit]) {
-    assert.deepEqual(canvas.pen.cleared, [0, 0, 2, 10]);
-    assert.deepEqual(canvas.pen.paths, []);
-  }
-  drawWave(dim, { peak: [1], rms: [1] }, "#abc", 0.32, dim);
-  assert.deepEqual(dim.pen.paths.map((p) => p.alpha), [0.16, 0.32, 0.5, 1]);
 });
 
 class CaptureTarget extends EventTarget {
@@ -373,18 +308,17 @@ test("fractional resize notifications reuse only the same waveform geometry", (t
   const ratio = window.devicePixelRatio;
   t.after(() => { window.devicePixelRatio = ratio; });
   const stack = {};
-  const dim = { clientWidth: 700, clientHeight: 55 };
-  const lit = { clientWidth: 700, clientHeight: 55 };
+  const canvas = { clientWidth: 700, clientHeight: 55 };
   let paints = 0, rulers = 0;
-  const stop = observeLanes([{ dim, lit, draw() { paints++; } }], () => { rulers++; }, stack);
-  const change = (width) => observers[0].callback([{ target: dim, contentRect: { width } }, { target: stack }]);
+  const stop = observeLanes([{ canvas, draw() { paints++; } }], () => { rulers++; }, stack);
+  const change = (width) => observers[0].callback([{ target: canvas, contentRect: { width } }, { target: stack }]);
   change(700);
   change(700.25);
   change(700.4);
   assert.deepEqual([paints, rulers], [1, 3]);
-  dim.clientWidth++;
+  canvas.clientWidth++;
   change(700.51);
-  lit.clientHeight++;
+  canvas.clientHeight++;
   change(700.7);
   window.devicePixelRatio = ratio + 0.1;
   change(700.95);
@@ -400,10 +334,10 @@ test("a failed waveform repaint is retried at the same size", (t) => {
   const previous = globalThis.queueMicrotask;
   globalThis.queueMicrotask = (fn) => { try { fn(); } catch (error) { failures.push(error.message); } };
   t.after(() => { globalThis.queueMicrotask = previous; });
-  const dim = { clientWidth: 10, clientHeight: 5 };
+  const canvas = { clientWidth: 10, clientHeight: 5 };
   let attempts = 0;
-  const stop = observeLanes([{ dim, draw() { if (++attempts === 1) throw Error("context"); } }], () => {});
-  for (let i = 0; i < 3; i++) observers[0].callback([{ target: dim }]);
+  const stop = observeLanes([{ canvas, draw() { if (++attempts === 1) throw Error("context"); } }], () => {});
+  for (let i = 0; i < 3; i++) observers[0].callback([{ target: canvas }]);
   assert.deepEqual(failures, ["context"]);
   assert.equal(attempts, 2);
   stop();

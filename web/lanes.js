@@ -2,7 +2,7 @@
 
 const shape = (value) => Math.min(1, value ** 0.62);
 
-function waveLayer(canvas, peaks, strength) {
+export function drawWave(canvas, peaks, color) {
   const width = canvas.clientWidth;
   const height = canvas.clientHeight;
   if (!width || !height) return;
@@ -17,25 +17,16 @@ function waveLayer(canvas, peaks, strength) {
   const pen = canvas.getContext("2d");
   pen.setTransform(ratio, 0, 0, ratio, 0, 0);
   pen.clearRect(0, 0, width, height);
-  if (!peaks?.peak?.length) return;
   const dim = Number(getComputedStyle(canvas).getPropertyValue("--wave-dim") || 0.42);
-  return { width, height, pen, strength, dim };
-}
-
-function paintWave(layers, peaks, color) {
-  const { width, height, pen: base } = layers[0];
-  const overlay = layers[1]?.pen;
   const middle = height / 2;
   const reach = middle - 3;
   const buckets = peaks.peak.length;
   const columns = Math.max(1, Math.floor(width));
-  for (const { pen } of layers) pen.fillStyle = color;
+  pen.fillStyle = color;
   for (const key of ["peak", "rms"]) {
     const values = peaks[key];
-    for (const { pen, strength, dim } of layers) {
-      pen.globalAlpha = key === "peak" ? dim * strength : strength;
-      pen.beginPath();
-    }
+    pen.globalAlpha = key === "peak" ? dim : 1;
+    pen.beginPath();
     let from = 0;
     for (let column = 0; column < columns; column++) {
       const next = Math.floor(((column + 1) * buckets) / columns);
@@ -45,58 +36,16 @@ function paintWave(layers, peaks, color) {
       // Wide canvases repeat buckets; the next start is the boundary, not the padded end.
       from = next;
       const extent = Math.max(0.5, shape(top) * reach);
-      base.rect(column, middle - extent, 1, extent * 2);
-      overlay?.rect(column, middle - extent, 1, extent * 2);
+      pen.rect(column, middle - extent, 1, extent * 2);
     }
-    for (const { pen } of layers) pen.fill();
-  }
-  for (const { pen } of layers) pen.globalAlpha = 1;
-}
-
-// Played and unplayed layers normally share every rectangle. Keep their paths and alpha separate.
-export function drawWave(canvas, peaks, color, strength = 1, playedCanvas = null) {
-  const base = waveLayer(canvas, peaks, strength);
-  let played;
-  if (playedCanvas && playedCanvas !== canvas) {
-    try {
-      played = waveLayer(playedCanvas, peaks, 1);
-    } catch (error) {
-      // A broken overlay must not prevent the original layer from being drawn.
-      if (base) paintWave([base], peaks, color);
-      throw error;
-    }
-  }
-  if (base && played && base.width === played.width && base.height === played.height) {
-    paintWave([base, played], peaks, color);
-  } else {
-    if (base) paintWave([base], peaks, color);
-    if (played) paintWave([played], peaks, color);
-    if (playedCanvas === canvas) drawWave(canvas, peaks, color);
+    pen.fill();
   }
 }
 
 // A lane starts blank and receives one waveform. ResizeObserver can
 // run first, or a file can be missing. Don't allocate empty bitmaps.
-export function drawLaneWave(lane, playedLayer, colorOf) {
-  if (!lane.peaks?.peak?.length) return;
-  drawWave(lane.dim, lane.peaks, colorOf(lane.stem), 0.32, playedLayer ? lane.lit : null);
-}
-
-// The played canvases are fully clipped at the start. Give them backing
-// stores only at the first positive position (including a paused seek).
-// Later waveform arrivals, theme changes and resizes repaint both layers.
-export function revealPlayed(session, played, colorOf) {
-  if (session.playedLayer || !(played > 0)) return;
-  session.playedLayer = true;
-  for (const lane of session.lanes) {
-    if (!lane.peaks?.peak?.length) continue;
-    try {
-      drawWave(lane.lit, lane.peaks, colorOf(lane.stem));
-    } catch (error) {
-      // A broken canvas must not stop transport frames for the other lanes.
-      queueMicrotask(() => { throw error; });
-    }
-  }
+export function drawLaneWave(lane, colorOf) {
+  if (lane.peaks?.peak?.length) drawWave(lane.canvas, lane.peaks, colorOf(lane.stem));
 }
 
 // Only the pointer that started a timeline gesture can move or finish it.
@@ -153,6 +102,8 @@ export function playbackFrames(mixer, draw) {
   return request;
 }
 
+export const snapToPixel = (x, ratio = 1) => Math.round(x * ratio) / ratio;
+
 export function formatTime(seconds, precise = false) {
   const safe = Math.max(0, seconds || 0);
   const minutes = Math.floor(safe / 60);
@@ -182,7 +133,7 @@ function ticksAtStep(duration, step) {
 
 // All lanes share the ruler and loop overlay. Resize them once per delivery, after drawing changed lanes.
 export function observeLanes(lanes, renderRuler, stack) {
-  const targets = new Map(lanes.map((lane) => [lane.dim, { lane }]));
+  const targets = new Map(lanes.map((lane) => [lane.canvas, { lane }]));
   const observer = new ResizeObserver((entries) => {
     let changed = false;
     const ratio = window.devicePixelRatio || 1;
@@ -195,17 +146,13 @@ export function observeLanes(lanes, renderRuler, stack) {
       if (!previous) continue;
       const { lane } = previous;
       const width = target.clientWidth, height = target.clientHeight;
-      const litWidth = lane.lit?.clientWidth, litHeight = lane.lit?.clientHeight;
       try {
         // ResizeObserver reports fractional CSS geometry, but drawWave uses the
-        // integer client sizes. Theme, peaks and first-play draws are independent.
-        if (width !== previous.width || height !== previous.height || ratio !== previous.ratio ||
-            litWidth !== previous.litWidth || litHeight !== previous.litHeight) {
+        // integer client sizes. Theme and peaks draws are independent.
+        if (width !== previous.width || height !== previous.height || ratio !== previous.ratio) {
           lane.draw();
           previous.width = width;
           previous.height = height;
-          previous.litWidth = litWidth;
-          previous.litHeight = litHeight;
           previous.ratio = ratio;
         }
         changed = true;
@@ -225,11 +172,11 @@ export function observeLanes(lanes, renderRuler, stack) {
   };
 }
 
-// Removing a lane alone can leave both high-DPI bitmaps alive until GC.
-// Drop their backing stores as soon as the session closes.
+// Removing a lane alone can leave its high-DPI bitmap alive until GC.
+// Drop the backing store as soon as the session closes.
 export function removeLanes(lanes) {
-  for (const { dim, lit, node } of lanes) {
-    dim.width = lit.width = 0;
+  for (const { canvas, node } of lanes) {
+    canvas.width = 0;
     node.remove();
   }
 }

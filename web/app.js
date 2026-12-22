@@ -1,5 +1,5 @@
 import { api, catalogUpdates, exportSession, pickFolder, subscribe, takeOffer, waveform } from "./api.js";
-import { drawLaneWave, formatTime, observeLanes, playbackFrames, removeLanes, revealPlayed, rulerRenderer, TimelineDrag } from "./lanes.js";
+import { drawLaneWave, formatTime, observeLanes, playbackFrames, removeLanes, rulerRenderer, snapToPixel, TimelineDrag } from "./lanes.js";
 import { Mixer } from "./mixer.js";
 import { StagedList, bindJobRows, downloading, pauseAction, pauseText, queuePauses, queueProgress, queueRetries, stepsForStems, syncJobRows, syncModelRows, updateJobBar, updateTaskLabel } from "./staging.js";
 
@@ -605,6 +605,7 @@ function renderStage() {
   const job = state.selected ? jobById(state.selected) : null;
   updateProgressTimer(job?.status === "running" && job.paused_at == null);
   setText($("title-session"), job ? job.name : "");
+  $("title-path").classList.toggle("named", Boolean(job));
   if (!job) {
     closeSession();
     show(staged.size ? ["staged", "intake"] : ["intake"]);
@@ -799,14 +800,14 @@ async function openSession(job) {
     const lane = {
       stem,
       node,
-      dim: node.querySelector(".wave-dim"),
-      lit: node.querySelector(".wave-lit"),
+      canvas: node.querySelector("canvas"),
+      ahead: node.querySelector(".wave-ahead"),
       peaks: null,
       ladder: node.querySelector(".ladder"),
       level: node.querySelector(".ladder span"),
     };
     lane.draw = () => {
-      drawLaneWave(lane, session.playedLayer, colorOf);
+      drawLaneWave(lane, colorOf);
       lane.level.style.setProperty("--ladder-h", `${lane.ladder.clientHeight}px`);
     };
     wireLane(lane);
@@ -1010,19 +1011,24 @@ function drawFrame() {
     const clock = $("clock");
     const time = formatTime(position, true);
     const wave = session.lanes[0]?.node.querySelector(".lane-wave");
-    if (wave && mixer.duration) {
-      const left = wave.offsetLeft;
-      const x = left + (position / mixer.duration) * wave.clientWidth;
-      const head = $("playhead");
-      head.style.transform = `translateX(${x - left}px)`;
-      head.style.left = `${left}px`;
-    }
     if (clock.textContent !== time) clock.textContent = time;
-    const played = mixer.duration ? Math.min(100, (position / mixer.duration) * 100) : 0;
-    revealPlayed(session, played, colorOf);
+    if (wave) {
+      const left = wave.offsetLeft;
+      const width = wave.clientWidth;
+      const played = mixer.duration ? Math.min(1, position / mixer.duration) : 0;
+      const x = snapToPixel(played * width, window.devicePixelRatio);
+      const drawn = `${left} ${width} ${x}`;
+      // most frames land on the pixel already drawn
+      if (session.drawn !== drawn) {
+        session.drawn = drawn;
+        $("playhead").style.transform = `translateX(${x}px)`;
+        $("playhead").style.left = `${left}px`;
+        for (const lane of session.lanes) lane.ahead.style.left = `${x}px`;
+      }
+    }
     for (const lane of session.lanes) {
-      lane.level.style.height = `${Math.round(mixer.level(lane.stem) * 100)}%`;
-      lane.lit.style.clipPath = `inset(0 ${100 - played}% 0 0)`;
+      const height = `${Math.round(mixer.level(lane.stem) * 100)}%`;
+      if (lane.level.style.height !== height) lane.level.style.height = height;
     }
     if (mixer.playing !== $("play").classList.contains("playing")) renderTransport();
   }

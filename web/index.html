@@ -14,7 +14,7 @@
   <header class="titlebar" id="titlebar">
     <div class="titlebar-drag">
       <span class="titlebar-mark">split</span>
-      <span class="titlebar-path"><span>studio</span><span class="path-sep">/</span><span class="proper" id="title-session"></span></span>
+      <span class="titlebar-path" id="title-path"><span>studio</span><span class="path-sep">/</span><span class="proper" id="title-session"></span></span>
       <div class="keygroup" role="toolbar" aria-label="Quick actions">
         <button class="qc" id="add-files-top" type="button" title="Add files (Ctrl+O)"><span class="qc-glyph">+</span>Add</button>
         <button class="qc" id="open-models" type="button">Models</button>
@@ -247,8 +247,8 @@
       <span class="ladder" aria-hidden="true"><span></span></span>
     </div>
     <div class="lane-wave">
-      <canvas class="wave-dim"></canvas>
-      <canvas class="wave-lit"></canvas>
+      <canvas></canvas>
+      <span class="wave-ahead"></span>
       <span class="lane-hover"></span>
     </div>
   </div>

@@ -207,7 +207,7 @@ button, h1, h2, .rule-head, .nav-item, .tier-blurb, .form-label, .dropzone-title
 .titlebar-path { display: flex; align-items: baseline; gap: 7px; line-height: 1; min-width: 0; margin-left: 6px; font-size: 12px; color: var(--mute); white-space: nowrap; overflow: hidden; }
 .titlebar-path .path-sep { color: var(--rule-2); }
 .titlebar-path #title-session { color: var(--text); overflow: hidden; text-overflow: ellipsis; }
-.titlebar-path #title-session:empty, .titlebar-path #title-session:empty ~ *, .titlebar-path:has(#title-session:empty) .path-sep { display: none; }
+.titlebar-path:not(.named) .path-sep, .titlebar-path:not(.named) #title-session { display: none; }
 .keygroup { display: flex; margin-left: auto; margin-right: 8px; border: 1px solid var(--rule-2); border-radius: var(--r-ctl); box-shadow: var(--bevel); overflow: hidden; }
 .qc {
   display: inline-flex;
@@ -658,9 +658,9 @@ button, h1, h2, .rule-head, .nav-item, .tier-blurb, .form-label, .dropzone-title
 .lane.reference .lane-name { color: var(--text); }
 .lane.reference .lane-acts::before { content: "The mix, at the same trim"; color: var(--rule-2); font: 11px var(--mono); }
 .lane.silent .lane-wave canvas { opacity: 0.3; }
-.lane-wave .wave-lit { clip-path: inset(0 100% 0 0); }
 .lane-wave { position: relative; min-height: 86px; background: var(--well); cursor: text; }
 .lane-wave canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.wave-ahead { position: absolute; top: 0; bottom: 0; left: 0; right: 0; background: color-mix(in srgb, var(--well) 68%, transparent); pointer-events: none; }
 .lane-hover {
   position: absolute;
   top: 6px;
