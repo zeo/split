@@ -155,8 +155,9 @@ function waveCanvas(width = 2, height = 10, dim = "0.5") {
     setTransform(...args) { this.transform = args; },
     clearRect(...args) { this.cleared = args; },
     beginPath() { this.path = []; },
-    rect(...args) { this.path.push(args); },
-    fill() { this.paths.push({ alpha: this.globalAlpha, rects: this.path }); },
+    moveTo(...start) { this.start = start; },
+    lineTo(...point) { this.path.push(point); },
+    fill() { this.paths.push({ alpha: this.globalAlpha, start: this.start, points: this.path }); },
   };
   return { clientWidth: width, clientHeight: height, dim, pen, getContext: () => pen };
 }
@@ -199,8 +200,9 @@ test("a waveform draws faint peaks under solid levels at the display's resolutio
   assert.deepEqual([canvas.width, canvas.height], [3, 15]);
   assert.deepEqual(canvas.pen.transform, [1.5, 0, 0, 1.5, 0, 0]);
   assert.deepEqual(canvas.pen.cleared, [0, 0, 2, 10]);
-  assert.deepEqual(canvas.pen.paths[0].rects, [[0, 4.5, 1, 1], [1, 3, 1, 4]]);
-  assert.deepEqual(canvas.pen.paths[1].rects, [[0, 4.5, 1, 1], [1, 4.5, 1, 1]]);
+  assert.deepEqual(canvas.pen.paths.map((p) => p.start), [[0, 5], [0, 5]]);
+  assert.deepEqual(canvas.pen.paths[0].points, [[0, 4.5], [1, 4.5], [1, 3], [2, 3], [2, 7], [1, 7], [1, 5.5], [0, 5.5]]);
+  assert.deepEqual(canvas.pen.paths[1].points, [[0, 4.5], [1, 4.5], [1, 4.5], [2, 4.5], [2, 5.5], [1, 5.5], [1, 5.5], [0, 5.5]]);
 });
 
 test("a waveform repaint resets context once unless both pixel dimensions change", (t) => {
@@ -246,11 +248,10 @@ test("uneven waveform columns aggregate or repeat buckets without skipping the l
   for (const expected of [[0.2, 0.6, 1], [0.2, 0.2, 0.4, 0.6, 0.6, 0.8, 1]]) {
     const canvas = waveCanvas(expected.length, 26);
     drawWave(canvas, { peak: values, rms: values }, "#abc");
-    const rects = expected.map((value, x) => {
-      const extent = value ** 0.62 * 10;
-      return [x, 13 - extent, 1, extent * 2];
-    });
-    for (const path of canvas.pen.paths) assert.deepEqual(path.rects, rects);
+    const extents = expected.map((value) => value ** 0.62 * 10);
+    const above = extents.flatMap((extent, x) => [[x, 13 - extent], [x + 1, 13 - extent]]);
+    const below = extents.flatMap((extent, x) => [[x, 13 + extent], [x + 1, 13 + extent]]).reverse();
+    for (const path of canvas.pen.paths) assert.deepEqual(path.points, [...above, ...below]);
   }
 });
 

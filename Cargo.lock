@@ -233,7 +233,7 @@ dependencies = [
 [[package]]
 name = "ceri"
 version = "0.1.25"
-source = "git+https://github.com/zeo/ceri.git?rev=3058ea4477af540b977b329e7af3f88712f53ddc#3058ea4477af540b977b329e7af3f88712f53ddc"
+source = "git+https://github.com/zeo/ceri.git?rev=bbda6cd6696bdf1bb369400a5837eb8d8a9eecbd#bbda6cd6696bdf1bb369400a5837eb8d8a9eecbd"
 dependencies = [
  "arboard",
  "ceri-build",
@@ -248,12 +248,12 @@ dependencies = [
 [[package]]
 name = "ceri-build"
 version = "0.1.25"
-source = "git+https://github.com/zeo/ceri.git?rev=3058ea4477af540b977b329e7af3f88712f53ddc#3058ea4477af540b977b329e7af3f88712f53ddc"
+source = "git+https://github.com/zeo/ceri.git?rev=bbda6cd6696bdf1bb369400a5837eb8d8a9eecbd#bbda6cd6696bdf1bb369400a5837eb8d8a9eecbd"
 
 [[package]]
 name = "ceri-engine"
 version = "0.1.25"
-source = "git+https://github.com/zeo/ceri.git?rev=3058ea4477af540b977b329e7af3f88712f53ddc#3058ea4477af540b977b329e7af3f88712f53ddc"
+source = "git+https://github.com/zeo/ceri.git?rev=bbda6cd6696bdf1bb369400a5837eb8d8a9eecbd#bbda6cd6696bdf1bb369400a5837eb8d8a9eecbd"
 dependencies = [
  "brotli-decompressor",
  "libmimalloc-sys",

@@ -2,6 +2,11 @@
 
 dates are release-tag dates.
 
+## [unreleased]
+
+### fixes
+- a finished song opens faster: stems decode more than twice as fast, and each waveform draws in 9 ms instead of 120
+
 ## [0.6.0] - 2026-12-22
 
 ### features

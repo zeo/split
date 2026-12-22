@@ -26,7 +26,7 @@ export function drawWave(canvas, peaks, color) {
   for (const key of ["peak", "rms"]) {
     const values = peaks[key];
     pen.globalAlpha = key === "peak" ? dim : 1;
-    pen.beginPath();
+    const extents = [];
     let from = 0;
     for (let column = 0; column < columns; column++) {
       const next = Math.floor(((column + 1) * buckets) / columns);
@@ -35,8 +35,18 @@ export function drawWave(canvas, peaks, color) {
       for (let i = from; i < to && i < buckets; i++) top = Math.max(top, values[i]);
       // Wide canvases repeat buckets; the next start is the boundary, not the padded end.
       from = next;
-      const extent = Math.max(0.5, shape(top) * reach);
-      pen.rect(column, middle - extent, 1, extent * 2);
+      extents.push(Math.max(0.5, shape(top) * reach));
+    }
+    // one stepped outline fills many times faster than a rectangle per column
+    pen.beginPath();
+    pen.moveTo(0, middle);
+    for (let column = 0; column < columns; column++) {
+      pen.lineTo(column, middle - extents[column]);
+      pen.lineTo(column + 1, middle - extents[column]);
+    }
+    for (let column = columns - 1; column >= 0; column--) {
+      pen.lineTo(column + 1, middle + extents[column]);
+      pen.lineTo(column, middle + extents[column]);
     }
     pen.fill();
   }
