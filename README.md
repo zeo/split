@@ -2,7 +2,7 @@
   <img src="docs/banner.png" alt="split" width="360">
 </p>
 
-split pulls a song apart into stems on your own GPU: vocals, karaoke, four or six band stems, a drum kit, and cleanup for reverb, noise and crowds. It runs the best separation models you can download, so nothing is uploaded and there is no queue.
+split pulls a song apart into stems on your own GPU: vocals, karaoke, four or six band stems, a drum kit, a single instrument, and cleanup for reverb, noise and crowds. It runs the best separation models you can download, so nothing is uploaded and there is no queue.
 
 ![A six-stem session in split](docs/screenshot.png)
 
@@ -16,7 +16,7 @@ To take a break during an active split, use **Pause** in its queue row or progre
 
 ## Install
 
-Run `split-<version>-online-setup.exe` from the [releases page](https://github.com/zeo/split/releases). It downloads about 2.1 GB, checks the signature, and adds a Start menu entry and an uninstaller. split tells you when an update is out and installs it when you say so.
+Run `split-<version>-online-setup.exe` from the [releases page](https://github.com/zeo/split/releases). The app itself is a few megabytes, with a Start menu entry and an uninstaller. On first start it downloads the separation engine, about 2 GB, and checks it against the hashes built into the app; a download that stops picks up where it left off. split tells you when an update is out and installs it when you say so.
 
 Use a driver from the R580 branch or newer. Without a supported GPU split runs on the CPU, which takes minutes per song. Models download the first time a task needs them: 270 MB for Vocals, 700 MB for 4 or 6 stems, up to 2.1 GB for Instrumental Ultra.
 
@@ -30,51 +30,34 @@ Use a driver from the R580 branch or newer. Without a supported GPU split runs o
 | 4 stems | vocals, drums, bass, other | BS-RoFormer SW |
 | 6 stems | vocals, drums, bass, guitar, piano, other | BS-RoFormer SW |
 | Drum kit | kick, snare, toms, hihat, cymbals | SW, then DrumSep 5-stem |
+| Strings, brass, woodwind, saxophone, flute, organ, synth, acoustic guitar, electric guitar | that instrument, other | ZFTurbo Mega 53, one 78 MB model each |
 | De-reverb | dry, reverb | anvuew BS de-reverb |
 | Denoise | clean, noise, at Mild, Normal or Aggressive | aufr33 denoise |
 | Crowd | clean, crowd | aufr33 and viperx crowd |
 
-Vocals, Instrumental and Karaoke have an Ultra tier that averages two or three models. On those tiers Clear Cut keeps only what the models agree on, for less bleed between stems; Deep Extraction keeps what any of them found, for more detail. Vocals, Instrumental and 4 stems have a Fast tier. The 4 stems task also offers **Compact** (SC-Former Small), a 40 MB download. Select it in the app or run `split separate song.flac --task band4 --tier compact`. **SubRoformer** is a separate 48 kHz four-stem option (`--tier subroformer`), a 207 MB download. A GPU is recommended. De-reverb and denoise can isolate vocals before cleanup so only the voice is processed. Use `--isolate` with `--task dereverb` or `--task denoise` on the command line.
+Vocals, Instrumental and Karaoke have an Ultra tier that averages two or three models. On those tiers Clear Cut keeps only what the models agree on, for less bleed between stems; Deep Extraction keeps what any of them found, for more detail. Vocals, Instrumental and 4 stems have a Fast tier. The 4 stems task also offers **Compact** (SC-Former Small), a 40 MB download. **SubRoformer** is a separate 48 kHz four-stem option, a 207 MB download. A GPU is recommended. De-reverb and denoise can isolate vocals before cleanup so only the voice is processed.
 
-The models are the top downloadable entries on the [MVSEP leaderboards](https://mvsep.com/quality_checker/multisong_leaderboard) as of October 2026. On an RTX 4070 Ti a four-and-a-half-minute song takes about two minutes on Vocals.
+Apart from the single-instrument set, the models are the top downloadable entries on the [MVSEP leaderboards](https://mvsep.com/quality_checker/multisong_leaderboard) as of October 2026. On an RTX 4070 Ti a four-and-a-half-minute song takes about two minutes on Vocals.
 
-Stems keep the source's sample rate and channel count and come out as 24-bit WAV or FLAC, or 320k MP3. Vocals with instrumental, and the cleanup pairs, add back up to the original mix, except under Clear Cut and Deep Extraction.
+Stems keep the source's sample rate and channel count and come out as 24-bit WAV or FLAC, or 320k MP3. Vocals with instrumental, a single instrument with the rest, and the cleanup pairs add back up to the original mix, except under Clear Cut and Deep Extraction.
 
 ## Keys
 
 `Space` play, `1`-`9` solo a lane (`Shift` to mute), `O` original, `L` loop, `Ctrl O` add files, `F1` the full list.
 
-## Command line
-
-```
-split separate song.flac --task band6 --format flac --output stems
-split separate ~/Music/album --task karaoke
-split separate song.flac --lead-back --tier ultra --mode clear
-split models
-split models --task vocals --tier ultra
-split download leap-xe-voc
-```
-
-`separate` takes files or folders, video included. When scanning a folder, it skips the output folder (by default, `./stems`). To split a previous export, name its file directly. `--json` prints progress for scripts.
-
-Use `models` to find model IDs and `download` to fetch weights ahead of time. `download` exits with code 1 on a network or cache-storage failure and code 2 for an unknown model ID.
-
-`models --task` checks which local files are missing for the selected task and tier with its default options, without downloading or changing the cache. Sizes count whole missing files, so any resumable partial downloads may reduce what you transfer. Add `--json` for exact byte counts.
-
-The installed app carries the same commands as `split-cli.exe`, beside `split.exe` in `%LOCALAPPDATA%\Programs\split`. Add that folder to your PATH to run `split-cli separate song.flac` from any terminal. `separate` will not start while the app has songs queued or running, and exits with code 2 instead.
-
 ## Privacy
 
-Your audio stays on your machine. split only goes online to download models (GitHub, Hugging Face, Meta) and to check for updates. No telemetry, no account.
+Your audio stays on your machine. split only goes online to download the engine and models (GitHub, Hugging Face, Meta) and to check for updates. No telemetry, no account.
 
 ## Build from source
 
 ```
-uv sync --extra desktop
-uv run python -m split.desktop
+uv sync
+$env:SPLIT_ENGINE = "$PWD\.venv\Scripts\python.exe"
+cargo run
 ```
 
-Needs Python 3.13 and FFmpeg on your PATH. `packaging/build.ps1` makes the Windows build. Only Windows with an NVIDIA card is tested.
+Needs Rust, Python 3.13 and FFmpeg on your PATH. The window, queue and library are a Rust app on [ceri](https://github.com/zeo/ceri); `SPLIT_ENGINE` points it at the Python that runs the models. `packaging/build.ps1` makes the Windows build. Only Windows with an NVIDIA card is tested.
 
 ## License
 

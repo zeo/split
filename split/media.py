@@ -4,12 +4,9 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import re
 import subprocess
 import sys
-from collections import deque
-from collections.abc import Iterable
 from contextlib import ExitStack
 from dataclasses import dataclass
 from itertools import batched
@@ -18,19 +15,14 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
 from .catalog import DEFAULT_WORK_RATE
-from .catalog import FORMATS as FORMATS
 from .paths import ffmpeg_bin
 
-# The desktop parent scans paths and serves finished stems without touching
-# samples. Leave the audio libraries to the worker or the first local mixdown.
+# zipping stems needs no samples, so the audio libraries load with the first decode or mix
 if TYPE_CHECKING:
     import numpy as np
     import soundfile as sf
 
 WORK_RATE = DEFAULT_WORK_RATE
-MEDIA_TYPES = {"wav": "audio/wav", "flac": "audio/flac", "mp3": "audio/mpeg"}
-EXTENSIONS = tuple("mp3 wav flac ogg opus m4a aac aif aiff wma mp4 mkv mov webm".split())
-MAX_FILES = 500
 PEAK_BUCKETS = 2400
 PEAK_READ_SAMPLES = 1 << 15
 MIX_FRAMES = 1 << 16
@@ -50,93 +42,6 @@ class Source:
 
 class MediaError(RuntimeError):
     pass
-
-
-def _scan_folder(folder: str, remaining: int) -> tuple[list[Path], list[str]]:
-    files, children = [], []
-    error = None
-    try:
-        with os.scandir(folder) as entries:
-            for entry in entries:
-                try:
-                    directory = entry.is_dir(follow_symlinks=False)
-                except OSError:
-                    directory = False
-                if directory:
-                    children.append(entry.path)
-                stem, _, ext = entry.name.rpartition(".")
-                if not stem or ext.lower() not in EXTENSIONS:
-                    continue
-                path = Path(folder, entry.name)
-                try:
-                    if path.is_file():
-                        files.append(path)
-                except OSError as exc:
-                    error = exc
-                if error is not None or len(files) > remaining:
-                    # An interrupted directory listing counts as empty, even
-                    # if a candidate failed a stat or exceeded the file cap.
-                    deque(entries, maxlen=0)
-                    break
-    except OSError:
-        return [], []
-    if error is not None:
-        raise error
-    return files, children
-
-
-def _folder_files(root: Path, too_many: str, excluded: Path | None = None) -> list[Path]:
-    files = []
-    # Match rglob's sibling order for names tied under the case-insensitive sort.
-    pending = [[str(root)]]
-    while pending:
-        for folder in pending.pop():
-            if excluded is not None and Path(folder) == excluded:
-                continue
-            found, children = _scan_folder(folder, MAX_FILES - len(files))
-            files.extend(found)
-            if len(files) > MAX_FILES:
-                raise MediaError(too_many)
-            if children:
-                pending.append(children)
-    files.sort(key=lambda p: str(p).lower())
-    return files
-
-
-def collect(entries: Iterable[Path], *, exclude_folder: Path | None = None) -> list[Path]:
-    """Collect explicit files and discover media in folders, optionally skipping an output subtree."""
-    found: dict[str, Path] = {}
-    too_many = f"That is more than {MAX_FILES} files, add them in smaller batches"
-    output = exclude_folder.resolve() if exclude_folder is not None else None
-
-    def add(path: Path) -> None:
-        # Keep the first spelling but not a second Path per file. Match pathlib's
-        # lowercased Windows comparison; POSIX realpath is already canonical.
-        key = str(path.resolve()).lower() if os.name == "nt" else os.path.realpath(path)
-        found.setdefault(key, path)
-        if len(found) > MAX_FILES:
-            raise MediaError(too_many)
-
-    for entry in entries:
-        if entry.is_dir():
-            excluded = None
-            if output is not None:
-                root = entry.resolve()
-                if output == root:
-                    raise MediaError(
-                        f"{entry} is also the output folder. "
-                        "Choose a different output folder or pass individual files."
-                    )
-                if output.is_relative_to(root):
-                    # Preserve the input root's spelling during the walk, including any alias.
-                    excluded = entry / output.relative_to(root)
-            for path in _folder_files(entry, too_many, excluded):
-                add(path)
-        elif entry.is_file():
-            add(entry)
-        else:
-            raise MediaError(f"{entry} does not exist")
-    return list(found.values())
 
 
 def _ffmpeg(*args: str | Path) -> subprocess.CompletedProcess:

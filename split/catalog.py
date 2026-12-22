@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+import json
+from dataclasses import asdict, dataclass, field, replace
+from pathlib import Path
 
 HF = "https://huggingface.co"
 DEFAULT_WORK_RATE = 44100
@@ -229,6 +231,96 @@ _PINS: dict[str, tuple[str, int, str]] = {
         1621,
         "029e5dce3abae9d9895ea19449c2b1fe749417437751676474affe255846d0de",
     ),
+    "bs_mega_53stem_strings_mvsep.ckpt": (
+        "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_strings_mvsep.ckpt",
+        77618398,
+        "2e8b76ff287f6127e1f3dd927b56946784d368d5a40e7f4f74b1373a647675c5",
+    ),
+    "bs_mega_53stem_strings_mvsep_config.yaml": (
+        "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_strings_mvsep_config.yaml",
+        1568,
+        "9734ce5f09a95ebc33260afc3ea48ce104898d25c4ca8eeb66ef301e4a3a6a6d",
+    ),
+    "bs_mega_53stem_brass_mvsep.ckpt": (
+        "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_brass_mvsep.ckpt",
+        77616988,
+        "e7d7bf86a031f3253019ff9dc424485d8085946fc428ab66522c568ee17b8027",
+    ),
+    "bs_mega_53stem_brass_mvsep_config.yaml": (
+        "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_brass_mvsep_config.yaml",
+        1564,
+        "bcd8b505b2718692111a5b18aedb001bda80339135985e4337a3abc842ad16ce",
+    ),
+    "bs_mega_53stem_woodwind_mvsep.ckpt": (
+        "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_woodwind_mvsep.ckpt",
+        77619103,
+        "9a1335d2cd21cd4fdd6964e7ab96c9e9776b2643644f763e2f59bb6c53d39060",
+    ),
+    "bs_mega_53stem_woodwind_mvsep_config.yaml": (
+        "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_woodwind_mvsep_config.yaml",
+        1570,
+        "ca22c9c7f14dc6dbe3c3d00ea0e16e6f5c7d40a14cb0be08ec0e6d25ff448fa1",
+    ),
+    "bs_mega_53stem_saxophone_mvsep.ckpt": (
+        "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_saxophone_mvsep.ckpt",
+        77619808,
+        "7027da3852828194f224f5f822582a38015b0afc452fe3e407229084c10de6a9",
+    ),
+    "bs_mega_53stem_saxophone_mvsep_config.yaml": (
+        "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_saxophone_mvsep_config.yaml",
+        1572,
+        "489715723cd49dadf3dda1b80eed991ea8e4cf24558e04929e03026421a87c36",
+    ),
+    "bs_mega_53stem_flute_mvsep.ckpt": (
+        "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_flute_mvsep.ckpt",
+        77616988,
+        "65dfa1e2c093165812cbdf8945715e7f71566bc3a8196ecad3edce1d29bb2e45",
+    ),
+    "bs_mega_53stem_flute_mvsep_config.yaml": (
+        "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_flute_mvsep_config.yaml",
+        1564,
+        "2fca5aef72353b12c965b6cfab5cc416298a9ae4ccf1063f52f8627a236fba3e",
+    ),
+    "bs_mega_53stem_organ_mvsep.ckpt": (
+        "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_organ_mvsep.ckpt",
+        77616988,
+        "14c1c2a26fbd5061be85a31a170b6989ba296871895905ea6a1a048d200895ba",
+    ),
+    "bs_mega_53stem_organ_mvsep_config.yaml": (
+        "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_organ_mvsep_config.yaml",
+        1564,
+        "acb480e37c4590eb47126d79a187aa4e10ab2035ff9840f4d783b118e552090b",
+    ),
+    "bs_mega_53stem_synth_mvsep.ckpt": (
+        "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_synth_mvsep.ckpt",
+        77616988,
+        "04749df7e2fab770a0d26bf9aa4850c1a6cd89547fc8bfe9c9d223602c0afb82",
+    ),
+    "bs_mega_53stem_synth_mvsep_config.yaml": (
+        "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_synth_mvsep_config.yaml",
+        1564,
+        "3a0489996305cedf1e44f086f9b0fe9c387c86104f972092b4c9ba5ac8e15b42",
+    ),
+    "bs_mega_53stem_acoustic-guitar_mvsep.ckpt": (
+        "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_acoustic-guitar_mvsep.ckpt",
+        77624038,
+        "fa386b2e7b1ea4f12b9b5c557444c0dc78648ef4ee299de2759d86457e182b3e",
+    ),
+    "bs_mega_53stem_acoustic-guitar_mvsep_config.yaml": (
+        "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_acoustic-guitar_mvsep_config.yaml",
+        1584,
+        "040148363929b68fd4a4e323358a245938568692ca201fc2f703b6449dc8b569",
+    ),
+    "bs_mega_53stem_electric-guitar_mvsep.ckpt": (
+        "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_electric-guitar_mvsep.ckpt",
+        77624038,
+        "cd506bfce9474f91a31001967f2c4935ce4e67f643da3df20d04058da927c553",
+    ),
+    "bs_mega_53stem_electric-guitar_mvsep_config.yaml": (
+        "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_electric-guitar_mvsep_config.yaml",
+        1584,
+        "e89d0646a99f08e99e56d71de22b5accee2628fd11a91928ad556fc7b8617ecb",
+    ),
 }
 
 
@@ -250,6 +342,10 @@ class Model:
     scores: dict[str, float] = field(default_factory=dict)
     note: str = ""
     work_rate: int = DEFAULT_WORK_RATE
+    # windows per chunk, when the count in the model's own config costs time for no gain
+    overlap: int | None = None
+    # take this stem as the mix minus the others, where that beats the model's own output
+    residual: str = ""
 
     @property
     def load_name(self) -> str:
@@ -285,6 +381,17 @@ SW_NOTE = (
     "Reportedly extracted from Apple Logic Pro; the original upload is gone and this copy is mirrored by "
     "audio-separator. Its license is unknown, so treat output as personal use only."
 )
+INSTRUMENTS = {
+    "strings": "Violins, violas, cellos and string pads",
+    "brass": "Trumpets, trombones, horns and tuba",
+    "woodwind": "Flutes, clarinets, oboes, bassoons and saxophones",
+    "saxophone": "Saxophones alone",
+    "flute": "Flutes alone",
+    "organ": "Church, Hammond and other organs",
+    "synth": "Synth leads, pads and basses",
+    "acoustic-guitar": "Acoustic guitars, without the electric ones",
+    "electric-guitar": "Electric guitars, without the acoustic ones",
+}
 
 _MODELS = [
     Model(
@@ -321,6 +428,7 @@ _MODELS = [
         "GPL-3.0",
         f"{HF}/anvuew/BS-RoFormer",
         {"vocals": 11.54, "instrumental": 17.85},
+        overlap=2,
     ),
     Model(
         "deux",
@@ -332,6 +440,7 @@ _MODELS = [
         "CC-BY-NC-4.0",
         f"{HF}/becruily/mel-band-roformer-deux",
         {"vocals": 11.37, "instrumental": 17.55},
+        residual="instrumental",
     ),
     Model(
         "resurrection-inst",
@@ -405,6 +514,7 @@ _MODELS = [
         UNSTATED,
         f"{HF}/becruily/bs-roformer-karaoke",
         {"lead": 10.06},
+        overlap=2,
     ),
     Model(
         "karaoke-gabox",
@@ -539,6 +649,20 @@ _MODELS = [
         {"crowd": "crowd", "other": "clean"},
         UNSTATED,
         "https://github.com/nomadkaraoke/python-audio-separator",
+    ),
+    *(
+        Model(
+            f"mega-{name}",
+            f"Mega 53 {name.replace('-', ' ')}",
+            "Roman Solovyev (ZFTurbo)",
+            "roformer",
+            _files(f"bs_mega_53stem_{name}_mvsep.ckpt", f"bs_mega_53stem_{name}_mvsep_config.yaml"),
+            {name: name, "other": "other"},
+            "MIT",
+            f"{HF}/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems",
+            note="One stem of ZFTurbo's 53-stem model, cut out and hosted by noblebarkrr.",
+        )
+        for name in INSTRUMENTS
     ),
 ]
 
@@ -810,6 +934,17 @@ TASKS: dict[str, Task] = {
             ("clean", "crowd"),
             (Tier("best", "Best", "aufr33 and viperx crowd model", (_one("crowd"),)),),
         ),
+        *(
+            Task(
+                name,
+                name.replace("-", " ").capitalize(),
+                f"{blurb} in one stem, the rest of the song in the other",
+                "instrument",
+                (name, "other"),
+                (Tier("best", "Best", "One stem of the Mega 53 model", (_one(f"mega-{name}"),)),),
+            )
+            for name, blurb in INSTRUMENTS.items()
+        ),
     ]
 }
 
@@ -848,3 +983,18 @@ def public() -> dict:
         "tasks": [t.public() for t in TASKS.values()],
         "models": {m.id: m.public() for m in MODELS.values()},
     }
+
+
+def export() -> str:
+    """The catalog as the desktop app embeds it: what the ui shows plus the files behind each model."""
+    data = {
+        **public(),
+        "formats": list(FORMATS),
+        "modes": list(MODES),
+        "files": {m.id: [asdict(f) for f in m.files] for m in MODELS.values()},
+    }
+    return json.dumps(data, indent=1, ensure_ascii=False) + "\n"
+
+
+if __name__ == "__main__":
+    (Path(__file__).parent.parent / "src" / "catalog.json").write_text(export(), "utf-8", newline="\n")

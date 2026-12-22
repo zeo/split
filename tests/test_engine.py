@@ -1,4 +1,3 @@
-import json
 import logging
 import shutil
 
@@ -6,7 +5,7 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from split import cli, engine
+from split import engine
 from split.catalog import MODELS, Step
 
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is not installed")
@@ -31,7 +30,7 @@ def fake_runner(monkeypatch):
         return produced
 
     monkeypatch.setattr(runner, "_run_model", run_model)
-    monkeypatch.setattr(runner, "_ensure_weights", lambda model, report: None)
+    monkeypatch.setattr(runner, "_check_weights", lambda model: None)
     return runner
 
 
@@ -79,22 +78,6 @@ def test_stems_sum_to_the_original_at_the_source_shape(monkeypatch, tmp_path):
         assert (job_dir / "peaks" / f"{name.split('.')[0]}.json").is_file()
     original, _ = sf.read(job_dir / result["original"], dtype="float64", always_2d=True)
     assert np.abs(total(job_dir, result["outputs"].values()) - original).max() < 1e-4
-
-
-@needs_ffmpeg
-def test_cli_exports_audio_without_rendering_waveforms(monkeypatch, tmp_path, capsys):
-    runner = fake_runner(monkeypatch)
-    monkeypatch.setattr(engine, "Runner", lambda: runner)
-    monkeypatch.setattr(engine.media, "write_peaks", lambda *_: pytest.fail("unused CLI waveform"))
-    source = song(tmp_path / "in.wav")
-    out = tmp_path / "out"
-
-    assert cli.main(["separate", str(source), "-o", str(out), "--stems", "vocals", "--json"]) == 0
-    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
-    target = out / "in - vocals.wav"
-    assert events[-2]["detail"] == "Wrote vocals"
-    assert events[-1] == {"file": str(source), "outputs": {"vocals": str(target)}}
-    assert list(out.iterdir()) == [target]
 
 
 @needs_ffmpeg
@@ -185,7 +168,7 @@ def test_ultra_retires_model_files_before_the_next_step_and_encoding(monkeypatch
 def test_instrumental_only_stops_before_processing_the_vocals(monkeypatch, tmp_path, task, options):
     runner = fake_runner(monkeypatch)
     models = []
-    monkeypatch.setattr(runner, "_ensure_weights", lambda model, report: models.append(model.id))
+    monkeypatch.setattr(runner, "_check_weights", lambda model: models.append(model.id))
     source = song(tmp_path / "in.wav", seconds=0.1, rate=44100)
     folder, result, events = separate(runner, tmp_path, source, task, "best", ["instrumental"], **options)
     assert models == ["leap-xe-voc"]
@@ -221,12 +204,6 @@ def test_mp3_jobs_keep_lossless_stems_at_the_same_trim(monkeypatch, tmp_path):
     original, _ = sf.read(job_dir / result["original"], dtype="float64", always_2d=True)
     assert sf.info(job_dir / "lossless" / "vocals.flac").subtype == "PCM_24"
     assert np.abs(flac * 2 - original).max() < 1e-3
-    # the cli keeps only the outputs, so it skips the copies
-    (tmp_path / "cli").mkdir()
-    cli_dir, _, _ = separate(
-        runner, tmp_path / "cli", source, "vocals", "best", ["vocals"], format="mp3", lossless=False
-    )
-    assert not (cli_dir / "lossless").exists()
 
 
 def write_members(tmp_path, waves):

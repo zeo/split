@@ -1,7 +1,7 @@
-import { api, catalogUpdates, exportSession, native, restWhenIdle, subscribe, takeOffer, waveform, whenNative } from "./api.js";
+import { api, catalogUpdates, exportSession, pickFolder, subscribe, takeOffer, waveform } from "./api.js";
 import { drawLaneWave, formatTime, observeLanes, playbackFrames, removeLanes, revealPlayed, rulerRenderer, TimelineDrag } from "./lanes.js";
 import { Mixer } from "./mixer.js";
-import { StagedList, bindJobRows, downloading, pauseAction, pauseText, queuePauses, queueProgress, queueRetries, stepsForStems, syncJobRows, syncModelRows, updateJobBar, updateTaskLabel, uploadGroups } from "./staging.js";
+import { StagedList, bindJobRows, downloading, pauseAction, pauseText, queuePauses, queueProgress, queueRetries, stepsForStems, syncJobRows, syncModelRows, updateJobBar, updateTaskLabel } from "./staging.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -58,7 +58,7 @@ const state = {
   format: saved.format ?? "wav",
   snapshot: { jobs: [], downloads: {}, opened: { seq: 0 } },
   selected: null,
-  openedSeq: null,
+  system: null,
   finishedJobs: null,
   session: null,
 };
@@ -140,7 +140,7 @@ function renderTasks() {
   const nav = $("tasks");
   nav.replaceChildren();
   nav.setAttribute("role", "radiogroup");
-  for (const [group, title] of [["separate", "Separate"], ["clean", "Clean up"]]) {
+  for (const [group, title] of [["separate", "Separate"], ["clean", "Clean up"], ["instrument", "One instrument"]]) {
     const heading = document.createElement("h2");
     heading.className = "rule-head task-group";
     heading.textContent = title;
@@ -160,7 +160,7 @@ function renderTasks() {
       open.textContent = "[";
       const close = open.cloneNode();
       close.textContent = "]";
-      key.append(open, TASK_KEYS[task.id] ?? "", close);
+      if (TASK_KEYS[task.id]) key.append(open, TASK_KEYS[task.id], close);
       const label = document.createElement("span");
       label.textContent = task.label;
       const count = document.createElement("span");
@@ -426,10 +426,9 @@ function notice(text) {
 }
 
 const stagePaths = (paths) => stage(paths.map((path) => ({ key: path, path, name: path.split(/[\\/]/).pop() })));
-const stageFiles = (files) => stage([...files].map((file) => ({ key: `${file.name}:${file.size}:${file.lastModified}`, file, name: file.name })));
 const stageStem = (job, stem) => stage([{ key: `stem:${job.id}:${stem}`, stemOf: { job: job.id, stem }, name: `${job.name} (${stem})` }]);
 
-// folders and saved paths go through the server, which expands folders and drops what no longer exists
+// folders and saved paths go through the app, which expands folders and drops what no longer exists
 async function stageScanned(paths) {
   try {
     const found = (await api.post("/api/scan", { paths })).paths;
@@ -450,28 +449,14 @@ async function separate() {
   const settings = { task: task.id, tier: currentTier(task).id, isolate: isolating(task), lead_back: splitting(task), mode: state.mode, stems: chosenStems(task), format: state.format };
   // Only release the exact entries submitted, even if more files arrive during the request.
   const batch = staged.items();
-  const local = batch.filter((s) => s.path || s.stemOf);
-  const files = batch.filter((s) => s.file);
   $("go").disabled = true;
   const stillFollowing = beginFollow();
   try {
-    let firstId;
-    // each batch leaves the staging list once it is queued, so a failure in the next one is not resent twice
-    if (local.length) {
-      const paths = local.filter((s) => s.path).map((s) => s.path);
-      const stems = local.filter((s) => s.stemOf).map((s) => s.stemOf);
-      firstId = await api.submit({ ...settings, paths, stems_of: stems });
-      staged.remove(local);
-    }
-    for (const group of uploadGroups(files)) {
-      const form = new FormData();
-      for (const [key, value] of Object.entries(settings)) form.append(key, Array.isArray(value) ? value.join(",") : String(value));
-      for (const { file } of group) form.append("files", file);
-      const uploadId = await api.submit(form);
-      firstId ??= uploadId;
-      staged.remove(group);
-    }
-    if (stillFollowing()) selectJob(firstId ?? null);
+    const paths = batch.filter((s) => s.path).map((s) => s.path);
+    const stems = batch.filter((s) => s.stemOf).map((s) => s.stemOf);
+    const { first_id } = await api.post("/api/jobs", { ...settings, paths, stems_of: stems });
+    staged.remove(batch);
+    if (stillFollowing()) selectJob(first_id);
   } catch (error) {
     notice(error.message);
   } finally {
@@ -605,7 +590,7 @@ function renderJobs() {
   const jobs = state.snapshot.jobs;
   setText($("dock-count"), jobs.length ? String(jobs.length) : "");
   $("clear-finished").classList.toggle("hidden", !jobs.some((j) => !["queued", "running"].includes(j.status)));
-  $("export-finished").classList.toggle("hidden", !native() || !jobs.some((j) => j.status === "done"));
+  $("export-finished").classList.toggle("hidden", !jobs.some((j) => j.status === "done"));
   syncJobRows(list, jobRows, jobs, jobRow, fillJobRow);
 }
 
@@ -615,7 +600,7 @@ function show(view) {
   for (const id of ["intake", "staged", "session", "progress"]) $(id).classList.toggle("hidden", !view.includes(id));
 }
 
-function renderStage(freshPreview = false) {
+function renderStage() {
   renderJobs();
   const job = state.selected ? jobById(state.selected) : null;
   updateProgressTimer(job?.status === "running" && job.paused_at == null);
@@ -629,7 +614,7 @@ function renderStage(freshPreview = false) {
   document.title = `${job.name} · split`;
   if (job.status === "done") {
     show(["session"]);
-    if (state.session?.id !== job.id) openSession(job, freshPreview);
+    if (state.session?.id !== job.id) openSession(job);
     return;
   }
   closeSession();
@@ -746,7 +731,30 @@ function closeSession() {
   renderTransport();
 }
 
-async function openSession(job, freshPreview) {
+const jobFile = (job, file) => [state.system.jobs_url, job.id, ...file.split("/").map(encodeURIComponent)].join("/");
+
+async function saveAs(job, label, extension, route, body = {}) {
+  const path = await window.ceri.invoke("dialog:save", {
+    title: `Save ${label}`,
+    defaultPath: `${job.name} - ${label}.${extension}`,
+    filters: [{ name: extension.toUpperCase(), extensions: [extension] }],
+  });
+  if (path) await api.post(`/api/jobs/${job.id}/${route}`, { ...body, path });
+}
+
+// writing a whole song takes a few seconds, and a second click would only repeat the work
+async function whileSaving(button, save) {
+  button.disabled = true;
+  try {
+    await save();
+  } catch (error) {
+    failed(error);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function openSession(job) {
   closeSession();
   const stems = Object.keys(job.outputs);
   const session = { id: job.id, job, lanes: [], ready: false, waveforms: new AbortController() };
@@ -763,16 +771,12 @@ async function openSession(job, freshPreview) {
     meta.append(trim);
   }
   $("clock-total").textContent = `/ ${formatTime(job.duration)}`;
-  $("export").classList.toggle("hidden", !native());
-  // uploads and stem copies are removed once their job is done, so only path jobs can run again
+  // stem copies are removed once their job is done, so only path jobs can run again
   $("run-again").classList.toggle("hidden", job.owns_source);
   $("ab").classList.toggle("hidden", !job.original);
   $("mix-note").classList.add("hidden");
-  // Just-written tracks can fill the browser cache but still miss on
-  // reopen. Keep normal caching for explicit reopens and older jobs.
-  const cache = freshPreview ? "no-store" : "default";
-  const tracks = stems.map((stem) => ({ stem, cache, url: `/api/jobs/${job.id}/stems/${stem}` }));
-  if (job.original) tracks.unshift({ stem: ORIGINAL, cache, url: `/api/jobs/${job.id}/original` });
+  const tracks = stems.map((stem) => ({ stem, url: jobFile(job, job.outputs[stem]) }));
+  if (job.original) tracks.unshift({ stem: ORIGINAL, url: jobFile(job, job.original) });
   const template = $("lane-template");
   const stack = $("lane-stack");
   for (const { stem } of tracks) {
@@ -788,8 +792,7 @@ async function openSession(job, freshPreview) {
       save.remove();
       process.remove();
     } else {
-      save.href = `/api/jobs/${job.id}/stems/${stem}?download=true`;
-      save.download = "";
+      save.addEventListener("click", () => saveAs(job, stem, job.format, `stems/${stem}`).catch(failed));
       process.title = `Stage the ${stem} stem as a new file to separate or clean up`;
       process.addEventListener("click", () => stageStem(job, stem));
     }
@@ -809,7 +812,7 @@ async function openSession(job, freshPreview) {
     wireLane(lane);
     stack.append(node);
     session.lanes.push(lane);
-    waveform(`/api/jobs/${job.id}/peaks/${stem}`, session.waveforms.signal, (peaks) => {
+    waveform(jobFile(job, `peaks/${stem}.json`), session.waveforms.signal, (peaks) => {
       lane.peaks = peaks;
       lane.draw();
     });
@@ -822,10 +825,6 @@ async function openSession(job, freshPreview) {
   mixer.referenceStem = job.original ? ORIGINAL : null;
   // the original starts muted; A/B or unmuting brings it in
   if (job.original) session.lanes[0].mute();
-  if (state.linkLoop) {
-    mixer.setRegion(...state.linkLoop);
-    state.linkLoop = null;
-  }
   renderLoop();
   const loaded = await loading.catch((error) => {
     if (state.session !== session) return false;
@@ -1036,16 +1035,14 @@ $("run-again").addEventListener("click", () => {
   if (state.session) stageScanned([state.session.job.source]);
 });
 $("zip").addEventListener("click", () => {
-  if (state.session) window.location.href = `/api/jobs/${state.session.id}/zip?stream=true`;
+  if (state.session) whileSaving($("zip"), () => saveAs(state.session.job, "stems", "zip", "zip"));
 });
 $("mixdown").addEventListener("click", () => {
   if (!state.session?.ready) return;
-  const levels = Object.entries(mixer.levels());
-  if (!levels.some(([, gain]) => gain > 0)) return alert("Every stem is muted, so the mix would be silent.");
-  const gains = levels.map(([stem, gain]) => `${stem}:${gain.toFixed(4)}`).join(",");
-  const link = Object.assign(document.createElement("a"), { download: "" });
-  link.href = `/api/jobs/${state.session.id}/mixdown?gains=${encodeURIComponent(gains)}`;
-  link.click();
+  const { job } = state.session;
+  const gains = mixer.levels();
+  if (!Object.values(gains).some((gain) => gain > 0)) return alert("Every stem is muted, so the mix would be silent.");
+  whileSaving($("mixdown"), () => saveAs(job, "mix", job.format, "mixdown", { gains })).then(renderTransport);
 });
 $("reveal").addEventListener("click", () => {
   if (state.session) api.post(`/api/jobs/${state.session.id}/reveal`).catch(failed);
@@ -1074,11 +1071,11 @@ function renderModels() {
     title.append(by);
     const meta = document.createElement("div");
     meta.className = "model-meta";
-    const link = document.createElement("a");
-    link.href = model.source;
-    link.target = "_blank";
-    link.rel = "noreferrer";
+    const link = document.createElement("button");
+    link.type = "button";
+    link.className = "link";
     link.textContent = "source";
+    link.addEventListener("click", () => window.ceri.invoke("opener:open-url", { url: model.source }).catch(failed));
     const scores = Object.entries(model.scores).map(([stem, sdr]) => `${stem} ${sdr.toFixed(2)}`).join(", ");
     meta.append(`${model.license} · ${megabytes(model.size)}${scores ? ` · SDR ${scores}` : ""} · `, link);
     const side = document.createElement("div");
@@ -1144,7 +1141,7 @@ function leftovers(count, size) {
 function actionButton(label, run) {
   const button = document.createElement("button");
   button.type = "button";
-  button.className = "quiet";
+  button.className = "btn ghost";
   button.textContent = label;
   button.addEventListener("click", () => run().catch(failed));
   return button;
@@ -1220,94 +1217,54 @@ for (const button of document.querySelectorAll("[data-close]")) {
   button.addEventListener("click", () => button.closest("dialog").close());
 }
 
-/* window chrome: on windows the page draws the title bar; css marks it as the caption */
+/* window chrome: the page draws the title bar; css marks it as the caption */
 
-let customChrome = false;
-let nativeTitle = false;
-window.splitChrome = (maximized) => document.documentElement.classList.toggle("maximized", maximized);
+const EDGES = { n: "North", s: "South", e: "East", w: "West", nw: "NorthWest", ne: "NorthEast", sw: "SouthWest", se: "SouthEast" };
+const windowCommand = (name, args) => window.ceri.invoke(`window:${name}`, args).catch(console.warn);
 
-whenNative(async (bridge) => {
-  const chrome = await bridge.chrome();
-  if (!chrome.custom) return;
-  customChrome = true;
-  nativeTitle = chrome.titleBar;
-  document.documentElement.classList.toggle("native-title", nativeTitle);
-  $("window-controls").classList.remove("hidden");
-  $("edges").classList.remove("hidden");
-  window.splitChrome(chrome.maximized);
-});
+async function renderMaximized() {
+  const { maximized } = await window.ceri.invoke("window:state");
+  document.documentElement.classList.toggle("maximized", maximized);
+}
 
-$("titlebar").addEventListener("mousedown", (event) => {
-  // older webview runtimes cannot hand the caption to windows, so python follows the cursor instead
-  if (!customChrome || nativeTitle || event.button !== 0 || event.target.closest("button")) return;
-  native().window_move();
-});
-$("titlebar").addEventListener("dblclick", (event) => {
-  if (customChrome && !nativeTitle && !event.target.closest("button")) native().window_toggle();
-});
 $("edges").addEventListener("mousedown", (event) => {
-  if (event.button === 0 && event.target.dataset.edge) native().window_resize(event.target.dataset.edge);
+  const direction = EDGES[event.target.dataset.edge];
+  if (event.button === 0 && direction) windowCommand("start-resize-dragging", { direction });
 });
-$("win-min").addEventListener("click", () => native().window_minimize());
-$("win-max").addEventListener("click", () => native().window_toggle());
-$("win-close").addEventListener("click", () => native().window_close());
-whenNative((bridge) => restWhenIdle(document, bridge, () => mixer.playing || Boolean(mixer.starting)));
+$("win-min").addEventListener("click", () => windowCommand("minimize"));
+$("win-max").addEventListener("click", () => windowCommand("toggle-maximize"));
+$("win-close").addEventListener("click", () => windowCommand("close"));
+window.ceri.listen("window:resized", renderMaximized);
 
 /* intake: drops, picker, keyboard */
 
-let dragDepth = 0;
-const stageEl = $("stage");
-stageEl.addEventListener("dragenter", (event) => {
-  event.preventDefault();
-  dragDepth++;
-  stageEl.classList.add("dropping");
-});
-stageEl.addEventListener("dragleave", () => {
-  dragDepth = Math.max(0, dragDepth - 1);
-  if (!dragDepth) stageEl.classList.remove("dropping");
-});
-window.addEventListener("dragover", (event) => event.preventDefault());
-window.addEventListener("drop", (event) => {
-  event.preventDefault();
-  dragDepth = 0;
-  stageEl.classList.remove("dropping");
-  // the desktop shell reads real paths on the python side and offers them over the event stream
-  if (!native() && event.dataTransfer?.files.length) stageFiles(event.dataTransfer.files);
-  const folders = [...(event.dataTransfer?.items ?? [])].some((item) => item.webkitGetAsEntry?.()?.isDirectory);
-  if (native() && folders) {
-    // the webview does not always hand over a dropped folder's path; say so instead of doing nothing
-    const seq = state.snapshot.opened.seq;
-    setTimeout(() => {
-      if (state.snapshot.opened.seq === seq) notice("This window could not read the dropped folder. Use “a whole folder” under the drop area instead.");
-    }, 1500);
-  }
-});
+// the app reads the dropped paths itself and offers the songs in the next snapshot
+const showDrop = (over) => $("stage").classList.toggle("dropping", over);
+window.ceri.listen("window:file-hover", (event) => showDrop(event.payload.over));
+window.ceri.listen("window:file-drop", () => showDrop(false));
 
 async function addFiles() {
-  const bridge = native();
-  if (bridge) {
-    const picked = await bridge.pick_files();
-    if (picked.length) stagePaths(picked);
-  } else {
-    $("file-input").click();
-  }
+  const picked = await window.ceri.invoke("dialog:open", {
+    title: "Add songs",
+    multiple: true,
+    filters: [
+      { name: "Audio and video", extensions: state.system?.extensions ?? ["*"] },
+      { name: "All files", extensions: ["*"] },
+    ],
+  });
+  if (picked?.length) stagePaths(picked);
 }
 $("add-files").addEventListener("click", (event) => {
   event.stopPropagation();
-  addFiles();
+  addFiles().catch(failed);
 });
-$("add-files-top").addEventListener("click", addFiles);
+$("add-files-top").addEventListener("click", () => addFiles().catch(failed));
 $("add-folder").addEventListener("click", async (event) => {
   event.stopPropagation();
-  const folder = await native()?.pick_folder();
+  const folder = await pickFolder("Add a folder of songs");
   if (folder) stageScanned([folder]);
 });
-whenNative(() => $("folder-choice").classList.remove("hidden"));
-$("dropzone").addEventListener("click", addFiles);
-$("file-input").addEventListener("change", (event) => {
-  stageFiles(event.target.files);
-  event.target.value = "";
-});
+$("dropzone").addEventListener("click", () => addFiles().catch(failed));
 $("go").addEventListener("click", separate);
 $("clear-staged").addEventListener("click", () => {
   staged.clear();
@@ -1331,7 +1288,7 @@ document.addEventListener("keydown", (event) => {
   }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "o") {
     event.preventDefault();
-    addFiles();
+    addFiles().catch(failed);
     return;
   }
   // Enter on a focused control belongs to that control
@@ -1402,11 +1359,11 @@ $("update-install").addEventListener("click", async () => {
 $("clear-finished").addEventListener("click", () => api.remove("/api/jobs").catch(failed));
 $("export-finished").addEventListener("click", async () => {
   const button = $("export-finished");
-  const folder = await native()?.pick_folder();
+  const folder = await pickFolder("Export every finished song to");
   if (!folder || button.disabled) return;
   button.disabled = true;
   try {
-    const count = await api.exportFinished(folder);
+    const { count } = await api.post("/api/export", { folder });
     button.textContent = `Saved ${count} files`;
     button.title = folder;
     setTimeout(() => (button.textContent = "Export all finished"), 4000);
@@ -1433,7 +1390,7 @@ function renderDevice(snapshot) {
   const device = $("device");
   if (snapshot.fatal) {
     device.textContent = "engine failed";
-    device.title = snapshot.fatal.message;
+    device.title = snapshot.fatal;
     device.classList.add("warn");
     $("device-led").className = "led off";
     return;
@@ -1445,6 +1402,19 @@ function renderDevice(snapshot) {
   device.textContent = info.kind === "cpu" ? "cpu only" : info.name.replace(/^NVIDIA (GeForce )?/, "");
   device.title = info.note || (info.kind === "cpu" ? "No supported GPU found. Expect several minutes per song." : `Running on ${info.name}`);
 }
+
+/* the engine pack: the app installs it on first run, and jobs need it */
+
+const paintEngine = (fraction) => ($("engine-fill").style.width = `${Math.round(fraction * 100)}%`);
+
+function renderEngine({ status, fraction, size, error }) {
+  $("engine").classList.toggle("hidden", status === "ready");
+  $("engine-text").textContent = status === "error" ? error : `Split needs its engine once, ${megabytes(size)}. Songs added now start when it is ready.`;
+  $("engine-meter").classList.toggle("hidden", status === "error");
+  $("engine-retry").classList.toggle("hidden", status !== "error");
+  paintEngine(fraction);
+}
+$("engine-retry").addEventListener("click", () => api.post("/api/engine").catch(failed));
 
 function renderStatus(snapshot) {
   const running = snapshot.jobs.filter((j) => j.status === "running").length;
@@ -1461,8 +1431,9 @@ function onSnapshot(snapshot) {
   const before = state.snapshot.downloads;
   state.snapshot = snapshot;
   renderDevice(snapshot);
+  renderEngine(snapshot.engine);
   renderStatus(snapshot);
-  if (takeOffer(state, snapshot.opened.seq)) {
+  if (takeOffer(snapshot.opened.seq)) {
     if (snapshot.opened.paths.length) stagePaths(snapshot.opened.paths);
     if (snapshot.opened.error) {
       selectJob(null);
@@ -1474,37 +1445,26 @@ function onSnapshot(snapshot) {
   // a finished job may have downloaded weights; count each one once, and none from before this page loaded
   const done = snapshot.jobs.filter((j) => j.status === "done").map((j) => j.id);
   const jobDone = state.finishedJobs !== null && done.some((id) => !state.finishedJobs.has(id));
-  const freshPreview = jobDone && !state.finishedJobs.has(state.selected);
   state.finishedJobs = new Set(done);
   if (settled || jobDone) refreshCatalog().catch((error) => console.warn("Could not refresh model status", error));
   if ($("models-sheet").open) syncModelRows(modelSides, before, snapshot.downloads, fillModelSide, paintDownload);
   if (state.selected && !jobById(state.selected)) selectJob(null);
-  renderStage(freshPreview);
-}
-
-// #job=<id>&task=<id>&theme=<id>&loop=<from>-<to> opens a view directly; the theme applies to this load only.
-// #still renders one snapshot without the live stream, for headless captures that wait on network idle
-function readLink() {
-  const link = new URLSearchParams(location.hash.slice(1));
-  if (link.has("theme")) look.theme = link.get("theme");
-  if (link.has("task")) state.task = link.get("task");
-  if (link.has("job")) state.selected = link.get("job");
-  // loop=12.5-20 opens the session with that stretch looping
-  const loop = link.get("loop")?.split("-").map(Number);
-  if (loop?.length === 2 && loop.every(Number.isFinite)) state.linkLoop = loop;
+  renderStage();
 }
 
 async function boot() {
-  readLink();
   initLook();
+  renderMaximized().catch(console.warn);
   const [system] = await Promise.all([api.get("/api/system"), refreshCatalog()]);
+  state.system = system;
   $("version").textContent = `v${system.version}`;
   $("data-dir").textContent = system.data_dir;
   $("go").disabled = false;
   renderStage();
-  if (new URLSearchParams(location.hash.slice(1)).has("still")) onSnapshot(await api.get("/api/state"));
-  else subscribe(onSnapshot, onProgress);
-  whenNative(() => $("export").classList.toggle("hidden", !state.session));
+  await subscribe(onSnapshot, (progress) => {
+    onProgress(progress);
+    paintEngine(progress.engine);
+  });
 }
 
-boot();
+boot().catch(failed);

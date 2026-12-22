@@ -126,7 +126,7 @@ export class Mixer {
     // already reading a large stem. Cancel those reads together with queued fetches.
     const requests = this.mode === "buffer" ? new AbortController() : null;
     this.audioRequests = requests;
-    const loading = stems.map(async ({ stem, url, cache = "default" }) => {
+    const loading = stems.map(async ({ stem, url }) => {
       // A synchronous media onReady callback can already have opened another song.
       if (generation !== this.generation) return;
       const channel = this.channels.get(stem);
@@ -138,10 +138,10 @@ export class Mixer {
         // picks a position or plays. Short ranges let every lane get a turn.
         const crowded = stems.length >= 5;
         element.preload = crowded ? "metadata" : "auto";
-        element.src = crowded ? `${url}?preview=true` : url;
+        element.src = url;
         context.createMediaElementSource(element).connect(channel.gain);
       } else {
-        const response = await fetch(url, { signal: requests.signal, cache });
+        const response = await fetch(url, { signal: requests.signal });
         if (!response.ok) throw new Error(`the ${stem} track answered ${response.status}`);
         // The user may have switched songs while this lane was still waiting for headers.
         if (generation !== this.generation) {

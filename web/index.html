@@ -1,9 +1,8 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="native-title">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="split-token" content="">
 <meta name="color-scheme" content="dark light">
 <title>split</title>
 <link rel="icon" href="favicon.png">
@@ -22,7 +21,7 @@
         <button class="qc" id="open-look" type="button">Look</button>
       </div>
     </div>
-    <div class="window-controls hidden" id="window-controls">
+    <div class="window-controls" id="window-controls">
       <button type="button" id="win-min" aria-label="Minimize"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M0 5.5h10"/></svg></button>
       <button type="button" id="win-max" aria-label="Maximize"><svg viewBox="0 0 10 10" aria-hidden="true"><path class="glyph-max" d="M.5.5h9v9h-9z"/><path class="glyph-restore" d="M2.5 2.5h7v7h-7zM.5 7.5v-7h7"/></svg></button>
       <button type="button" id="win-close" aria-label="Close"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M.5.5l9 9M9.5.5l-9 9"/></svg></button>
@@ -74,6 +73,11 @@
         <h1 id="intake-title"></h1>
         <p class="view-sub" id="intake-blurb"></p>
       </header>
+      <section class="engine hidden" id="engine" role="status">
+        <p id="engine-text"></p>
+        <div class="meter" id="engine-meter" aria-hidden="true"><span id="engine-fill"></span></div>
+        <button class="btn hidden" id="engine-retry" type="button">Try again</button>
+      </section>
       <dl class="spec" id="intake-spec"></dl>
       <p class="intake-notice hidden" id="intake-notice" role="alert"></p>
 
@@ -91,13 +95,12 @@
       <div class="dropzone" id="dropzone">
         <span class="bay-label">input bay</span>
         <p class="dropzone-title">Drop songs here</p>
-        <p class="dropzone-sub">or <button class="link" id="add-files" type="button">choose files</button><span class="hidden" id="folder-choice"> or <button class="link" id="add-folder" type="button">a whole folder</button></span>. Anything ffmpeg reads works, video included.</p>
+        <p class="dropzone-sub">or <button class="link" id="add-files" type="button">choose files</button> or <button class="link" id="add-folder" type="button">a whole folder</button>. Anything ffmpeg reads works, video included.</p>
       </div>
 
       <h2 class="rule-head">Signal path</h2>
       <div class="patch" id="route" aria-label="What happens to each file"></div>
       <p class="intake-note" id="first-run"></p>
-      <input type="file" id="file-input" multiple hidden accept="audio/*,video/*">
     </section>
 
     <section class="session hidden" id="session" aria-label="Stems">
@@ -181,7 +184,7 @@
     <span class="seg"><span class="seg-v" id="version"></span></span>
   </footer>
 
-  <div class="edges hidden" id="edges" aria-hidden="true">
+  <div class="edges" id="edges" aria-hidden="true">
     <span data-edge="n"></span><span data-edge="s"></span><span data-edge="e"></span><span data-edge="w"></span>
     <span data-edge="nw"></span><span data-edge="ne"></span><span data-edge="sw"></span><span data-edge="se"></span>
   </div>
@@ -240,7 +243,7 @@
       <button class="sm mute" type="button" title="Mute">M</button>
       <input class="gain" type="range" min="-60" max="6" step="0.5" value="0" aria-label="Gain">
       <span class="gain-read"><span class="gain-db">0.0</span> dB</span>
-      <span class="lane-acts"><a class="lane-save" title="Save this stem">Save</a><button class="lane-process" type="button">Process</button></span>
+      <span class="lane-acts"><button class="lane-save" type="button" title="Save this stem">Save</button><button class="lane-process" type="button">Process</button></span>
       <span class="ladder" aria-hidden="true"><span></span></span>
     </div>
     <div class="lane-wave">

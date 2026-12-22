@@ -35,6 +35,21 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then choco install ffmpeg -y --no-progress; else sudo apt-get update && sudo apt-get install -y ffmpeg; fi
 
+      - name: Install Rust
+        if: runner.os == 'Windows'
+        uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+
+      - name: App checks
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+
       - run: uv sync --locked
       - run: uv run ruff check split tests
       - run: uv run ruff format --check split tests

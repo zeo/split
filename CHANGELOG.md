@@ -2,6 +2,22 @@
 
 dates are release-tag dates.
 
+## [unreleased]
+
+### features
+- nine new tasks pull one instrument out of a song: strings, brass, woodwind, saxophone, flute, organ, synth, acoustic guitar or electric guitar in one stem, everything else in the other. Each uses its own 78 MB model from ZFTurbo's Mega 53 set, downloaded the first time you pick it
+- the installer now holds only the app; the separation engine, about 2 GB, downloads on first start with progress, and picks up where it left off if it is interrupted
+- Vocals Ultra and Karaoke Ultra finish sooner: the anvuew ft1 and frazer/becruily models now overlap two windows instead of four, which nearly halves their share of the time. On 49 MUSDB18-HQ songs ft1 lost 0.05 dB on its own and 0.01 dB inside the Ultra mix
+- the instrumental from Vocals Ultra is about 0.15 dB cleaner on the same songs, because Deux now contributes the song minus its vocals instead of its own instrumental
+
+### removed
+- `split-cli.exe`, `split separate` and the rest of the command line, and the browser mode `split serve`
+
+### build
+- the window, queue, library, downloads and updates are a Rust app on ceri; there is no local web server any more, and Python only runs while songs are staged, queued or separating
+- running from source needs Rust, and `SPLIT_ENGINE` pointing at the Python that runs the models
+- a release carries the engine as `split-engine-<version>-windows-x86_64.tar.gz` in parts, and the app only installs the parts whose hashes it was built with
+
 ## [0.5.0] - 2026-12-17
 
 ### features

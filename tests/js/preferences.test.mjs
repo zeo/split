@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 let loads = 0;
 
-async function startPage(t, storage, hash = "") {
+async function startPage(t, storage) {
   function mockGlobal(name, descriptor) {
     const original = Object.getOwnPropertyDescriptor(globalThis, name);
     Object.defineProperty(globalThis, name, { configurable: true, ...descriptor });
@@ -39,21 +39,21 @@ async function startPage(t, storage, hash = "") {
     querySelectorAll: () => [],
   };
   const requests = [];
-  mockGlobal("window", { value: { addEventListener() {} } });
+  mockGlobal("window", { value: { addEventListener() {}, ceri: {
+    listen: async () => {},
+    // the page only has to reach boot, so no request is ever answered
+    invoke(command, request) {
+      if (command === "api") requests.push(request.url);
+      return new Promise(() => {});
+    },
+  } } });
   mockGlobal("document", { value: doc });
-  mockGlobal("location", { value: { hash } });
   mockGlobal("localStorage", storage);
   let systemDark = false, change;
   mockGlobal("matchMedia", { value: () => ({
     get matches() { return systemDark; },
     addEventListener(event, handler) { if (event === "change") change = handler; },
   }) });
-  mockGlobal("fetch", { value: (url) => {
-    requests.push(url);
-    // Verify that the real UI reaches boot without making any network request.
-    return new Promise(() => {});
-  } });
-
   await import(`../../web/app.js?mock-page=${++loads}`);
   assert.deepEqual(requests, ["/api/system", "/api/catalog"]);
   assert.ok(elements.get("go").events.has("click"));
@@ -124,10 +124,4 @@ test("the Look radio buttons stay attached when picking a theme or following sys
   page.setSystemTheme(false);
   assert.equal(page.theme(), "light");
   assert.ok(page.themeButtons().every((button, index) => button === buttons[index]), "keyboard focus keeps the same radio buttons");
-});
-
-test("a link theme is selected before the Look controls are mounted", async (t) => {
-  const page = await startPage(t, { value: { getItem: (key) => key === "split.theme" ? "light" : null } }, "#theme=dark");
-  assert.equal(page.selectedTheme(), "Dark");
-  assert.equal(page.theme(), "dark");
 });

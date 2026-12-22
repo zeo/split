@@ -69,6 +69,15 @@
   --stem-clean: #a9cdb9;
   --stem-noise: #b8a59a;
   --stem-crowd: #d1a68f;
+  --stem-strings: #d9a98f;
+  --stem-brass: #dfc27a;
+  --stem-woodwind: #a9c78f;
+  --stem-saxophone: #e0b06c;
+  --stem-flute: #9fd0c4;
+  --stem-organ: #c79bb4;
+  --stem-synth: #93b0e0;
+  --stem-acoustic-guitar: #cfb18a;
+  --stem-electric-guitar: #c8a6d2;
   color-scheme: dark;
 }
 :root[data-theme="light"] {
@@ -119,6 +128,15 @@
   --stem-clean: #4b8166;
   --stem-noise: #7d6658;
   --stem-crowd: #96593d;
+  --stem-strings: #9c573a;
+  --stem-brass: #8f6f1e;
+  --stem-woodwind: #557a37;
+  --stem-saxophone: #a3651b;
+  --stem-flute: #2f7d6d;
+  --stem-organ: #8b4a6c;
+  --stem-synth: #3d62ab;
+  --stem-acoustic-guitar: #855f30;
+  --stem-electric-guitar: #82559a;
   color-scheme: light;
 }
 
@@ -538,6 +556,10 @@ button, h1, h2, .rule-head, .nav-item, .tier-blurb, .form-label, .dropzone-title
 .patch-out li::after { content: ""; position: absolute; left: -16px; top: 50%; width: 11px; height: 1px; background: var(--rule-2); }
 .patch-out li.side { color: var(--mute); }
 .intake-note { margin: 0; color: var(--mute); font-family: var(--head); font-size: 13px; max-width: 60ch; }
+.engine { margin-bottom: 24px; padding: 12px 14px; border: 1px solid var(--rule); border-radius: var(--r-card); background: var(--surface); max-width: 72ch; }
+.engine p { margin: 0 0 10px; color: var(--text-hi); }
+.engine .meter { margin: 0; }
+
 .intake-notice { margin: 0; padding: 8px 12px; border: 1px solid color-mix(in srgb, var(--err) 45%, var(--rule)); border-left-width: 3px; border-radius: var(--r-ctl); color: var(--text-hi); font-family: var(--head); max-width: 72ch; }
 
 /* session */
@@ -762,7 +784,6 @@ button, h1, h2, .rule-head, .nav-item, .tier-blurb, .form-label, .dropzone-title
 .model-title { color: var(--text-hi); font-weight: 500; }
 .model-title .by { color: var(--mute); font-weight: 400; }
 .model-meta { grid-column: 1; color: var(--mute); font-size: 11.5px; }
-.model-meta a { color: inherit; }
 .model-note { grid-column: 1 / -1; color: var(--warn); font-family: var(--head); font-size: 12px; }
 .model-side { grid-column: 2; grid-row: 1 / 3; display: flex; align-items: center; gap: 12px; font-size: 11.5px; color: var(--text); }
 .model-side .bar { width: 80px; height: 3px; border-radius: 2px; background: var(--well); overflow: hidden; }

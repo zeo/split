@@ -1,6 +1,7 @@
 import json
 import re
 from importlib import resources
+from pathlib import Path
 
 import pytest
 
@@ -121,3 +122,8 @@ def test_notices_list_every_model_source():
     for model in catalog.MODELS.values():
         assert model.source in notices, model.id
         assert model.label.split(",")[0] in notices, model.id
+
+
+def test_the_embedded_catalog_is_current():
+    embedded = Path(__file__).parent.parent / "src" / "catalog.json"
+    assert embedded.read_text("utf-8") == catalog.export(), "run python -m split.catalog"

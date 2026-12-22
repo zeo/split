@@ -499,7 +499,7 @@ test("long previews still stream through media elements without fetching buffers
     elements.length = 0;
     mixer.ensureContext().createMediaElementSource = (element) => { elements.push(element); return new FakeNode(); };
     assert.ok(await mixer.load(lanes.map((stem) => ({ stem, url: stem })), 1000));
-    const expected = count === 4 ? lanes : lanes.map((stem) => stem + "?preview=true");
+    const expected = lanes;
     assert.deepEqual(elements.map((node) => node.src), expected);
     assert.ok(elements.every((node) => node.preload === (count === 4 ? "auto" : "metadata")));
     assert.ok(await mixer.play());
@@ -1089,19 +1089,3 @@ test("closing before the first decode finishes releases its private samples too"
   assert.ok(late.samples.every((s) => !s.byteLength));
 });
 
-test("a fresh preview can skip browser copies without changing later loads", async (t) => {
-  const policies = [];
-  t.mock.method(globalThis, "fetch", async (url, { signal, cache }) => {
-    assert.equal(signal.aborted, false);
-    policies.push([url, cache]);
-    return { ok: true, arrayBuffer: async () => new ArrayBuffer(8) };
-  });
-  const stems = ["original", "vocals"].map((stem) => ({ stem, url: stem }));
-  assert.ok(await mixer.load(stems.map((s) => ({ ...s, cache: "no-store" })), 30));
-  assert.ok(await mixer.load(stems, 30));
-  assert.deepEqual(policies, [
-    ["original", "no-store"], ["vocals", "no-store"],
-    ["original", "default"], ["vocals", "default"],
-  ]);
-  assert.ok(await mixer.play());
-});

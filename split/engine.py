@@ -1,4 +1,4 @@
-"""Separation pipeline. Everything here runs inside the worker process started by jobs.py."""
+"""Separation pipeline. Everything here runs inside the worker process."""
 
 from __future__ import annotations
 
@@ -13,14 +13,13 @@ import sys
 import time
 import traceback
 import types
-import urllib.error
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import media, paths, weights
+from . import media, paths
 from .catalog import MODELS, Model, Step, plan
 from .job_control import WorkerPause, WorkerStopped
 
@@ -162,7 +161,7 @@ def _separator_class():
                 }
             return grouped
 
-        # weights.fetch checked every file against the catalog before the run, so skip upstream's
+        # the app checked every file against the catalog before the run, so skip upstream's
         # rehash, which deletes a file it disagrees with and downloads it again
         def download_file_from_first_available(self, urls, output_path):
             if not os.path.isfile(output_path):
@@ -491,6 +490,18 @@ class Runner:
         # audio-separator peak-normalizes the mix and every stem on its own, which breaks
         # the stems-sum-to-mix property; float intermediates have the headroom to skip it
         instance.normalization_threshold = math.inf
+        if model.overlap:
+            instance.overlap = model.overlap
+        if model.residual:
+            demix = instance.demix
+
+            def complement(mix, **options):
+                stems = demix(mix=mix, **options)
+                name = next(name for name in stems if name.lower() == model.residual)
+                stems[name] = mix - sum(wave for key, wave in stems.items() if key != name)
+                return stems
+
+            instance.demix = complement
         return separator
 
     def _run_model(
@@ -509,7 +520,7 @@ class Runner:
             from . import compact
 
             device = torch.device(self.device["kind"])
-            checkpoint, config = map(weights.file_path, model.files)
+            checkpoint, config = (paths.models_dir() / f.name for f in model.files)
             if model.arch == "subroformer":
                 from . import subroformer
 
@@ -615,10 +626,7 @@ class Runner:
             for model_id in step.models:
                 model = MODELS[model_id]
                 run_index += 1
-                self._ensure_weights(
-                    model,
-                    lambda d, n, m=model: progress("download", f"Downloading {m.label}", 0.0, n and d / n),
-                )
+                self._check_weights(model)
                 position = f" ({run_index}/{runs})" if runs > 1 else ""
                 label = f"Separating with {model.label}{position}"
                 progress("separate", label, 0.0, 0.0)
@@ -660,9 +668,8 @@ class Runner:
 
         progress("encode", "Finishing stems")
         checkpoint()
-        peaks_dir = job_dir / "peaks" if request.get("waveforms", True) else None
-        if peaks_dir is not None:
-            peaks_dir.mkdir(exist_ok=True)
+        peaks_dir = job_dir / "peaks"
+        peaks_dir.mkdir(exist_ok=True)
         sources: dict[str, Path] = {}
         for stem in wanted:
             parts = finals[stem]
@@ -681,12 +688,9 @@ class Runner:
             writes["original"] = (mix, original, "flac")
         # The original shares the trim. Measure all channels during the waveform
         # scan instead of reading each input twice. Serialize previews after encoding.
-        if peaks_dir is not None:
-            gain, previews = media.waveform_gain({key: wav for key, (wav, _, _) in writes.items()})
-        else:
-            gain = media.shared_gain([wav for wav, _, _ in writes.values()])
+        gain, previews = media.waveform_gain({key: wav for key, (wav, _, _) in writes.items()})
         # chaining an mp3 stem into another job reads this copy, so it is not encoded lossy twice
-        lossless = job_dir / "lossless" if fmt == "mp3" and request.get("lossless", True) else None
+        lossless = job_dir / "lossless" if fmt == "mp3" else None
         if lossless:
             lossless.mkdir(exist_ok=True)
 
@@ -695,8 +699,7 @@ class Runner:
         def write(key: str, wav: Path, name: str, codec: str) -> str:
             companion = lossless / f"{key}.flac" if lossless and key in outputs else None
             media.encode(wav, job_dir / name, codec, source, gain, also_flac=companion, parallel=parallel)
-            if peaks_dir is not None:
-                media.write_peaks(wav, peaks_dir / f"{key}.json", preview=previews[key])
+            media.write_peaks(wav, peaks_dir / f"{key}.json", preview=previews[key])
             return key
 
         # Pause before or after the group, not while its encoders are still running.
@@ -742,21 +745,15 @@ class Runner:
             merged[stem] = path
         return merged
 
-    def _ensure_weights(self, model: Model, report: Callable[[int, int], None]) -> None:
-        if weights.missing_files(model):
-            weights.fetch(model, report)
+    def _check_weights(self, model: Model) -> None:
+        # the app downloads and verifies weights before it sends a job
+        missing = [f.name for f in model.files if not (paths.models_dir() / f.name).is_file()]
+        if missing:
+            raise MissingWeights(f"{model.label} is not downloaded, try again")
 
-    def download(self, model_id: str, emit: Emit) -> None:
-        model = MODELS[model_id]
-        weights.fetch(
-            model,
-            lambda d, n: emit(
-                phase="download",
-                detail=f"Downloading {model.label}",
-                fraction=n and d / n,
-                phase_fraction=n and d / n,
-            ),
-        )
+
+class MissingWeights(RuntimeError):
+    pass
 
 
 def classify_error(exc: BaseException) -> tuple[str, str]:
@@ -772,10 +769,8 @@ def classify_error(exc: BaseException) -> tuple[str, str]:
         return "model", "A model failed to load. Remove it under Models, download it again, then retry."
     if isinstance(exc, media.MediaError):
         return "input", str(exc)
-    if isinstance(exc, urllib.error.URLError | TimeoutError | ConnectionError):
-        return "network", "Could not download the model. Check your connection and try again."
-    if isinstance(exc, OSError) and "integrity" in str(exc):
-        return "network", str(exc)
+    if isinstance(exc, MissingWeights):
+        return "model", str(exc)
     if isinstance(exc, FileNotFoundError) and "ffmpeg" in str(exc):
         return "setup", str(exc)
     return "internal", f"{name}: {exc}"
@@ -797,23 +792,6 @@ def _emitter(outbox, key: str) -> Emit:
     return emit
 
 
-def _exit_with_parent() -> None:
-    # a parent that dies hard (crash, task kill) never sends the stop message; without this
-    # the worker would idle forever holding a CUDA context
-    import multiprocessing
-    import threading
-
-    parent = multiprocessing.parent_process()
-    if parent is None:
-        return
-
-    def watch() -> None:
-        parent.join()
-        os._exit(0)
-
-    threading.Thread(target=watch, name="split-parent-watch", daemon=True).start()
-
-
 def _drain_device(kind: str) -> None:
     # Accelerator calls may return before their last kernel finishes. Only
     # synchronize when a pause is actually requested, never on normal runs.
@@ -827,9 +805,7 @@ def _drain_device(kind: str) -> None:
 
 
 def worker_main(inbox, outbox) -> None:
-    """Serve separation and download requests one at a time until told to stop."""
-    _exit_with_parent()
-    paths.log_to_file_if_headless("worker")
+    """Serve separation requests one at a time until told to stop."""
     paths.expose_ffmpeg()
     logging.basicConfig(level=logging.WARNING)
     try:
@@ -840,18 +816,14 @@ def worker_main(inbox, outbox) -> None:
         return
     outbox.put({"type": "ready", "device": runner.device})
     while (request := inbox.get()) is not None:
-        if request["kind"] == "pause":
+        if request.get("kind") == "pause":
             # The request can arrive just after the previous song finished.
             continue
         key = request["key"]
         emit = _emitter(outbox, key)
         try:
-            if request["kind"] == "separate":
-                control = WorkerPause(key, inbox, outbox, lambda: _drain_device(runner.device["kind"]))
-                result = runner.separate(request, emit, checkpoint=control.checkpoint)
-            else:
-                runner.download(request["model"], emit)
-                result = {}
+            control = WorkerPause(key, inbox, outbox, lambda: _drain_device(runner.device["kind"]))
+            result = runner.separate(request, emit, checkpoint=control.checkpoint)
             outbox.put({"type": "done", "key": key, **result})
         except WorkerStopped:
             break

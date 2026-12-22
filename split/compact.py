@@ -11,7 +11,7 @@ import torch
 import torch.nn.functional as F
 import yaml
 
-from . import media, weights
+from . import media
 
 # The upstream checkpoint/config pair is matched to stereo 44.1 kHz.
 STEMS = ("vocals", "bass", "drums", "other")
@@ -46,12 +46,11 @@ def load_checkpoint(model: torch.nn.Module, checkpoint: Path, device: torch.devi
     # These pinned archives use torch's ZIP format. Use a file-backed view
     # rather than making an anonymous copy before copying into model tensors.
     # Don't keep the mapped storage around after loading or upload it to CUDA.
-    with weights.keep_checkpoint(checkpoint) as mapped:
-        state = torch.load(checkpoint, weights_only=True, map_location="cpu", mmap=mapped)
-        try:
-            model.load_state_dict(state, strict=True)
-        finally:
-            del state
+    state = torch.load(checkpoint, weights_only=True, map_location="cpu", mmap=True)
+    try:
+        model.load_state_dict(state, strict=True)
+    finally:
+        del state
     return model.eval().to(device)
 
 

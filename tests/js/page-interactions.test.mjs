@@ -20,7 +20,7 @@ function mockGlobal(t, name, value) {
   });
 }
 
-async function startPage(t, { catalogGate } = {}) {
+async function startPage(t, { catalogGate, picked } = {}) {
   const mock = (name, value) => mockGlobal(t, name, value);
   const elements = new Map(), doc = {};
   function node() {
@@ -95,44 +95,54 @@ async function startPage(t, { catalogGate } = {}) {
     defaultView: { setInterval: () => 1, clearInterval() {} },
   });
   doc.activeElement = doc.body;
-  const connected = Promise.withResolvers();
-  mock("window", { location: { hash: "" }, addEventListener() {} });
-  mock("document", doc);
-  mock("localStorage", { getItem: () => null });
-  mock("location", { hash: "" });
-  mock("matchMedia", () => ({ matches: false, addEventListener() {} }));
-  const requests = [];
-  mock("fetch", async (url) => {
-    requests.push(url);
-    const data = {
-      "/api/catalog": catalog, "/api/system": { version: "fixture" },
-      "/api/warm": {}, "/api/jobs?receipt=true": { first_id: "fixture" },
-    };
-    assert.ok(Object.hasOwn(data, url), `unexpected request: ${url}`);
-    if (url === "/api/catalog" && catalogGate) await catalogGate;
-    return { ok: true, json: async () => data[url] };
-  });
-  mock("EventSource", class {
-    constructor() { connected.resolve(this); }
-    addEventListener() {}
-  });
-
-  await import(`../../web/app.js?page-interactions=${++loads}`);
-  let source, version = 0;
+  const listeners = {}, requests = [];
+  let version = 0;
   const record = (id, status) => ({
     id, status, name: `${id}.wav`, task: "vocals", tier: "best", format: "wav",
     error: status === "error" ? "Could not write stems" : null,
     ...(status === "done" ? { duration: 1, outputs: {} } : {}),
   });
-  const send = (status, other) => source.onmessage({ data: JSON.stringify({
-    version: ++version,
-    jobs: other ? [record("song", status), record("next", other)] : [record("song", status)],
-    downloads: {}, opened: { seq: 0, paths: [], error: null },
-  }) });
-  async function finishBoot() {
-    source = await connected.promise;
-    send("running");
-  }
+  const snapshot = (...jobs) => ({
+    version: ++version, jobs, downloads: {}, opened: { seq: 0, paths: [], error: null },
+    engine: { status: "ready", fraction: 0, size: 0, error: null },
+  });
+  const booted = Promise.withResolvers();
+  const replies = {
+    "/api/catalog": () => catalog,
+    "/api/system": () => ({ version: "fixture", jobs_url: "https://files.test/jobs", extensions: ["wav"] }),
+    "/api/state": () => {
+      setImmediate(booted.resolve);
+      return snapshot(record("song", "running"));
+    },
+    "/api/warm": () => null,
+    "/api/jobs": () => ({ first_id: "fixture" }),
+  };
+  mock("window", {
+    location: { hash: "" }, addEventListener() {},
+    ceri: {
+      async listen(name, handler) { listeners[name] = handler; },
+      async invoke(command, { url } = {}) {
+        if (command === "window:state") return { maximized: false };
+        if (command === "dialog:open") return picked;
+        assert.equal(command, "api");
+        requests.push(url);
+        assert.ok(Object.hasOwn(replies, url), `unexpected request: ${url}`);
+        if (url === "/api/catalog" && catalogGate) await catalogGate;
+        return replies[url]();
+      },
+    },
+  });
+  mock("document", doc);
+  mock("localStorage", { getItem: () => null });
+  mock("sessionStorage", { getItem: () => null, setItem() {} });
+  mock("matchMedia", () => ({ matches: false, addEventListener() {} }));
+  mock("alert", (message) => { throw new Error(message); });
+
+  await import(`../../web/app.js?page-interactions=${++loads}`);
+  const send = (status, other) => listeners.state({
+    payload: snapshot(record("song", status), ...(other ? [record("next", other)] : [])),
+  });
+  const finishBoot = () => booted.promise;
   if (!catalogGate) await finishBoot();
   return { doc, get, send, finishBoot, requests, get row() { return get("jobs").children[0]; } };
 }
@@ -213,17 +223,18 @@ test("Space in a preview does not suppress focused native controls", async (t) =
 
 test("a file staged before the catalog arrives can be submitted once startup completes", async (t) => {
   const gate = Promise.withResolvers();
-  const page = await startPage(t, { catalogGate: gate.promise });
+  const page = await startPage(t, { catalogGate: gate.promise, picked: ["C:/music/early.wav"] });
   const go = page.get("go"), submit = go.events.get("click");
-  page.get("file-input").events.get("change")({ target: { files: [new File(["fixture"], "early.wav")] } });
+  page.get("add-files-top").events.get("click")();
+  await new Promise(setImmediate);
   assert.equal(page.get("staged-title").textContent, "1 file ready");
   await submit();
-  assert.ok(!page.requests.includes("/api/jobs?receipt=true"));
+  assert.ok(!page.requests.includes("/api/jobs"));
 
   gate.resolve();
   await page.finishBoot();
   assert.equal(go.disabled, false);
   await submit();
-  assert.equal(page.requests.filter((url) => url === "/api/jobs?receipt=true").length, 1);
+  assert.equal(page.requests.filter((url) => url === "/api/jobs").length, 1);
   assert.equal(page.get("staged-title").textContent, "0 files ready");
 });

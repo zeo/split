@@ -5,27 +5,6 @@ export function stepsForStems(steps, stems) {
   return end === steps.length ? steps : steps.slice(0, end);
 }
 
-// The local multipart parser spools a whole request before the first
-// file can enter the queue. Bound that extra copy, never split a song.
-export function* uploadGroups(files) {
-  // Preserve the server's rejection of an oversized selection as one unit.
-  if (files.length > 1000) {
-    yield files;
-    return;
-  }
-  let group = [], bytes = 0;
-  for (const item of files) {
-    if (group.length && bytes + item.file.size > 16 * 1024 * 1024) {
-      yield group;
-      group = [];
-      bytes = 0;
-    }
-    group.push(item);
-    bytes += item.file.size;
-  }
-  if (group.length) yield group;
-}
-
 // Queue snapshots don't change the input list. Keep the existing buttons
 // (including keyboard focus) and only touch the rows that actually change.
 export class StagedList {

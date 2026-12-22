@@ -1,0 +1,2668 @@
+{
+ "tasks": [
+  {
+   "id": "vocals",
+   "label": "Vocals",
+   "blurb": "Every voice in one stem, the backing track in the other",
+   "group": "separate",
+   "stems": [
+    "vocals",
+    "instrumental"
+   ],
+   "isolatable": false,
+   "splittable": true,
+   "default_tier": "best",
+   "tiers": [
+    {
+     "id": "fast",
+     "label": "Fast",
+     "blurb": "Resurrection: a lighter model, about twice as quick",
+     "models": [
+      "resurrection-voc"
+     ],
+     "steps": [
+      {
+       "models": [
+        "resurrection-voc"
+       ],
+       "input": "mix",
+       "outputs": [
+        "vocals",
+        "instrumental"
+       ]
+      }
+     ],
+     "isolated_steps": [
+      {
+       "models": [
+        "resurrection-voc"
+       ],
+       "input": "mix",
+       "outputs": [
+        "vocals",
+        "instrumental"
+       ]
+      }
+     ],
+     "split_steps": [
+      {
+       "models": [
+        "resurrection-voc"
+       ],
+       "input": "mix",
+       "outputs": [
+        "instrumental"
+       ]
+      },
+      {
+       "models": [
+        "karaoke-anvuew"
+       ],
+       "input": "vocals",
+       "outputs": [
+        "lead",
+        "back"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "best",
+     "label": "Best",
+     "blurb": "Leap Xe: the highest-scoring vocal model you can run locally",
+     "models": [
+      "leap-xe-voc"
+     ],
+     "steps": [
+      {
+       "models": [
+        "leap-xe-voc"
+       ],
+       "input": "mix",
+       "outputs": [
+        "vocals",
+        "instrumental"
+       ]
+      }
+     ],
+     "isolated_steps": [
+      {
+       "models": [
+        "leap-xe-voc"
+       ],
+       "input": "mix",
+       "outputs": [
+        "vocals",
+        "instrumental"
+       ]
+      }
+     ],
+     "split_steps": [
+      {
+       "models": [
+        "leap-xe-voc"
+       ],
+       "input": "mix",
+       "outputs": [
+        "instrumental"
+       ]
+      },
+      {
+       "models": [
+        "karaoke-anvuew"
+       ],
+       "input": "vocals",
+       "outputs": [
+        "lead",
+        "back"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ultra",
+     "label": "Ultra",
+     "blurb": "Leap Xe, ft1 and Deux averaged sample by sample",
+     "models": [
+      "leap-xe-voc",
+      "anvuew-ft1",
+      "deux"
+     ],
+     "steps": [
+      {
+       "models": [
+        "leap-xe-voc",
+        "anvuew-ft1",
+        "deux"
+       ],
+       "input": "mix",
+       "outputs": [
+        "vocals",
+        "instrumental"
+       ]
+      }
+     ],
+     "isolated_steps": [
+      {
+       "models": [
+        "leap-xe-voc",
+        "anvuew-ft1",
+        "deux"
+       ],
+       "input": "mix",
+       "outputs": [
+        "vocals",
+        "instrumental"
+       ]
+      }
+     ],
+     "split_steps": [
+      {
+       "models": [
+        "leap-xe-voc",
+        "anvuew-ft1",
+        "deux"
+       ],
+       "input": "mix",
+       "outputs": [
+        "instrumental"
+       ]
+      },
+      {
+       "models": [
+        "karaoke-anvuew",
+        "karaoke-frazer",
+        "karaoke-gabox"
+       ],
+       "input": "vocals",
+       "outputs": [
+        "lead",
+        "back"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "instrumental",
+   "label": "Instrumental",
+   "blurb": "A backing track tuned to leave as little voice behind as possible",
+   "group": "separate",
+   "stems": [
+    "instrumental",
+    "vocals"
+   ],
+   "isolatable": false,
+   "splittable": false,
+   "default_tier": "best",
+   "tiers": [
+    {
+     "id": "fast",
+     "label": "Fast",
+     "blurb": "Resurrection instrumental",
+     "models": [
+      "resurrection-inst"
+     ],
+     "steps": [
+      {
+       "models": [
+        "resurrection-inst"
+       ],
+       "input": "mix",
+       "outputs": [
+        "vocals",
+        "instrumental"
+       ]
+      }
+     ],
+     "isolated_steps": [
+      {
+       "models": [
+        "resurrection-inst"
+       ],
+       "input": "mix",
+       "outputs": [
+        "vocals",
+        "instrumental"
+       ]
+      }
+     ],
+     "split_steps": [
+      {
+       "models": [
+        "resurrection-inst"
+       ],
+       "input": "mix",
+       "outputs": [
+        "vocals",
+        "instrumental"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "best",
+     "label": "Best",
+     "blurb": "Leap Xe: the top instrumental score and the least voice left behind",
+     "models": [
+      "leap-xe-voc"
+     ],
+     "steps": [
+      {
+       "models": [
+        "leap-xe-voc"
+       ],
+       "input": "mix",
+       "outputs": [
+        "vocals",
+        "instrumental"
+       ]
+      }
+     ],
+     "isolated_steps": [
+      {
+       "models": [
+        "leap-xe-voc"
+       ],
+       "input": "mix",
+       "outputs": [
+        "vocals",
+        "instrumental"
+       ]
+      }
+     ],
+     "split_steps": [
+      {
+       "models": [
+        "leap-xe-voc"
+       ],
+       "input": "mix",
+       "outputs": [
+        "vocals",
+        "instrumental"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "full",
+     "label": "Full",
+     "blurb": "Leap instrumental: a fuller backing track that keeps a trace more voice",
+     "models": [
+      "leap-inst"
+     ],
+     "steps": [
+      {
+       "models": [
+        "leap-inst"
+       ],
+       "input": "mix",
+       "outputs": [
+        "vocals",
+        "instrumental"
+       ]
+      }
+     ],
+     "isolated_steps": [
+      {
+       "models": [
+        "leap-inst"
+       ],
+       "input": "mix",
+       "outputs": [
+        "vocals",
+        "instrumental"
+       ]
+      }
+     ],
+     "split_steps": [
+      {
+       "models": [
+        "leap-inst"
+       ],
+       "input": "mix",
+       "outputs": [
+        "vocals",
+        "instrumental"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ultra",
+     "label": "Ultra",
+     "blurb": "Leap, becruily and Fv7z instrumental models averaged",
+     "models": [
+      "leap-inst",
+      "becruily-inst",
+      "fv7z"
+     ],
+     "steps": [
+      {
+       "models": [
+        "leap-inst",
+        "becruily-inst",
+        "fv7z"
+       ],
+       "input": "mix",
+       "outputs": [
+        "vocals",
+        "instrumental"
+       ]
+      }
+     ],
+     "isolated_steps": [
+      {
+       "models": [
+        "leap-inst",
+        "becruily-inst",
+        "fv7z"
+       ],
+       "input": "mix",
+       "outputs": [
+        "vocals",
+        "instrumental"
+       ]
+      }
+     ],
+     "split_steps": [
+      {
+       "models": [
+        "leap-inst",
+        "becruily-inst",
+        "fv7z"
+       ],
+       "input": "mix",
+       "outputs": [
+        "vocals",
+        "instrumental"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "karaoke",
+   "label": "Karaoke",
+   "blurb": "The lead singer alone, with harmonies kept in the backing track",
+   "group": "separate",
+   "stems": [
+    "lead",
+    "backing"
+   ],
+   "isolatable": false,
+   "splittable": false,
+   "default_tier": "best",
+   "tiers": [
+    {
+     "id": "best",
+     "label": "Best",
+     "blurb": "anvuew karaoke model",
+     "models": [
+      "karaoke-anvuew"
+     ],
+     "steps": [
+      {
+       "models": [
+        "karaoke-anvuew"
+       ],
+       "input": "mix",
+       "outputs": [
+        "lead",
+        "backing"
+       ]
+      }
+     ],
+     "isolated_steps": [
+      {
+       "models": [
+        "karaoke-anvuew"
+       ],
+       "input": "mix",
+       "outputs": [
+        "lead",
+        "backing"
+       ]
+      }
+     ],
+     "split_steps": [
+      {
+       "models": [
+        "karaoke-anvuew"
+       ],
+       "input": "mix",
+       "outputs": [
+        "lead",
+        "backing"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ultra",
+     "label": "Ultra",
+     "blurb": "anvuew, frazer/becruily and Gabox karaoke models averaged",
+     "models": [
+      "karaoke-anvuew",
+      "karaoke-frazer",
+      "karaoke-gabox"
+     ],
+     "steps": [
+      {
+       "models": [
+        "karaoke-anvuew",
+        "karaoke-frazer",
+        "karaoke-gabox"
+       ],
+       "input": "mix",
+       "outputs": [
+        "lead",
+        "backing"
+       ]
+      }
+     ],
+     "isolated_steps": [
+      {
+       "models": [
+        "karaoke-anvuew",
+        "karaoke-frazer",
+        "karaoke-gabox"
+       ],
+       "input": "mix",
+       "outputs": [
+        "lead",
+        "backing"
+       ]
+      }
+     ],
+     "split_steps": [
+      {
+       "models": [
+        "karaoke-anvuew",
+        "karaoke-frazer",
+        "karaoke-gabox"
+       ],
+       "input": "mix",
+       "outputs": [
+        "lead",
+        "backing"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "band4",
+   "label": "4 stems",
+   "blurb": "Vocals, drums, bass and everything else",
+   "group": "separate",
+   "stems": [
+    "vocals",
+    "drums",
+    "bass",
+    "other"
+   ],
+   "isolatable": false,
+   "splittable": false,
+   "default_tier": "best",
+   "tiers": [
+    {
+     "id": "fast",
+     "label": "Fast",
+     "blurb": "HT Demucs: quick and light on memory",
+     "models": [
+      "htdemucs"
+     ],
+     "steps": [
+      {
+       "models": [
+        "htdemucs"
+       ],
+       "input": "mix",
+       "outputs": [
+        "vocals",
+        "drums",
+        "bass",
+        "other"
+       ]
+      }
+     ],
+     "isolated_steps": [
+      {
+       "models": [
+        "htdemucs"
+       ],
+       "input": "mix",
+       "outputs": [
+        "vocals",
+        "drums",
+        "bass",
+        "other"
+       ]
+      }
+     ],
+     "split_steps": [
+      {
+       "models": [
+        "htdemucs"
+       ],
+       "input": "mix",
+       "outputs": [
+        "vocals",
+        "drums",
+        "bass",
+        "other"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "best",
+     "label": "Best",
+     "blurb": "BS-RoFormer SW, with guitar and piano folded into other",
+     "models": [
+      "sw"
+     ],
+     "steps": [
+      {
+       "models": [
+        "sw"
+       ],
+       "input": "mix",
+       "outputs": [
+        "vocals",
+        "drums",
+        "bass",
+        "other"
+       ]
+      }
+     ],
+     "isolated_steps": [
+      {
+       "models": [
+        "sw"
+       ],
+       "input": "mix",
+       "outputs": [
+        "vocals",
+        "drums",
+        "bass",
+        "other"
+       ]
+      }
+     ],
+     "split_steps": [
+      {
+       "models": [
+        "sw"
+       ],
+       "input": "mix",
+       "outputs": [
+        "vocals",
+        "drums",
+        "bass",
+        "other"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "compact",
+     "label": "Compact",
+     "blurb": "SC-Former Small: a 40 MB download",
+     "models": [
+      "scformer-small"
+     ],
+     "steps": [
+      {
+       "models": [
+        "scformer-small"
+       ],
+       "input": "mix",
+       "outputs": [
+        "vocals",
+        "bass",
+        "drums",
+        "other"
+       ]
+      }
+     ],
+     "isolated_steps": [
+      {
+       "models": [
+        "scformer-small"
+       ],
+       "input": "mix",
+       "outputs": [
+        "vocals",
+        "bass",
+        "drums",
+        "other"
+       ]
+      }
+     ],
+     "split_steps": [
+      {
+       "models": [
+        "scformer-small"
+       ],
+       "input": "mix",
+       "outputs": [
+        "vocals",
+        "bass",
+        "drums",
+        "other"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "subroformer",
+     "label": "SubRoformer",
+     "blurb": "SubRoformer Base: native 48 kHz, GPU recommended",
+     "models": [
+      "subroformer-base"
+     ],
+     "steps": [
+      {
+       "models": [
+        "subroformer-base"
+       ],
+       "input": "mix",
+       "outputs": [
+        "vocals",
+        "bass",
+        "drums",
+        "other"
+       ]
+      }
+     ],
+     "isolated_steps": [
+      {
+       "models": [
+        "subroformer-base"
+       ],
+       "input": "mix",
+       "outputs": [
+        "vocals",
+        "bass",
+        "drums",
+        "other"
+       ]
+      }
+     ],
+     "split_steps": [
+      {
+       "models": [
+        "subroformer-base"
+       ],
+       "input": "mix",
+       "outputs": [
+        "vocals",
+        "bass",
+        "drums",
+        "other"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "band6",
+   "label": "6 stems",
+   "blurb": "The four-stem split plus guitar and piano",
+   "group": "separate",
+   "stems": [
+    "vocals",
+    "drums",
+    "bass",
+    "guitar",
+    "piano",
+    "other"
+   ],
+   "isolatable": false,
+   "splittable": false,
+   "default_tier": "best",
+   "tiers": [
+    {
+     "id": "best",
+     "label": "Best",
+     "blurb": "BS-RoFormer SW",
+     "models": [
+      "sw"
+     ],
+     "steps": [
+      {
+       "models": [
+        "sw"
+       ],
+       "input": "mix",
+       "outputs": [
+        "vocals",
+        "drums",
+        "bass",
+        "guitar",
+        "piano",
+        "other"
+       ]
+      }
+     ],
+     "isolated_steps": [
+      {
+       "models": [
+        "sw"
+       ],
+       "input": "mix",
+       "outputs": [
+        "vocals",
+        "drums",
+        "bass",
+        "guitar",
+        "piano",
+        "other"
+       ]
+      }
+     ],
+     "split_steps": [
+      {
+       "models": [
+        "sw"
+       ],
+       "input": "mix",
+       "outputs": [
+        "vocals",
+        "drums",
+        "bass",
+        "guitar",
+        "piano",
+        "other"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "drums",
+   "label": "Drum kit",
+   "blurb": "Kick, snare, toms, hi-hat and cymbals as separate tracks",
+   "group": "separate",
+   "stems": [
+    "kick",
+    "snare",
+    "toms",
+    "hihat",
+    "cymbals"
+   ],
+   "isolatable": false,
+   "splittable": false,
+   "default_tier": "best",
+   "tiers": [
+    {
+     "id": "best",
+     "label": "Best",
+     "blurb": "SW pulls the drums out, then DrumSep splits the kit",
+     "models": [
+      "sw",
+      "drumsep-5"
+     ],
+     "steps": [
+      {
+       "models": [
+        "sw"
+       ],
+       "input": "mix",
+       "outputs": []
+      },
+      {
+       "models": [
+        "drumsep-5"
+       ],
+       "input": "drums",
+       "outputs": [
+        "kick",
+        "snare",
+        "toms",
+        "hihat",
+        "cymbals"
+       ]
+      }
+     ],
+     "isolated_steps": [
+      {
+       "models": [
+        "sw"
+       ],
+       "input": "mix",
+       "outputs": []
+      },
+      {
+       "models": [
+        "drumsep-5"
+       ],
+       "input": "drums",
+       "outputs": [
+        "kick",
+        "snare",
+        "toms",
+        "hihat",
+        "cymbals"
+       ]
+      }
+     ],
+     "split_steps": [
+      {
+       "models": [
+        "sw"
+       ],
+       "input": "mix",
+       "outputs": []
+      },
+      {
+       "models": [
+        "drumsep-5"
+       ],
+       "input": "drums",
+       "outputs": [
+        "kick",
+        "snare",
+        "toms",
+        "hihat",
+        "cymbals"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "dereverb",
+   "label": "De-reverb",
+   "blurb": "Strip room sound and echo, keep the dry voice",
+   "group": "clean",
+   "stems": [
+    "dry",
+    "reverb"
+   ],
+   "isolatable": true,
+   "splittable": false,
+   "default_tier": "best",
+   "tiers": [
+    {
+     "id": "best",
+     "label": "Strong",
+     "blurb": "anvuew BS de-reverb",
+     "models": [
+      "dereverb-bs"
+     ],
+     "steps": [
+      {
+       "models": [
+        "dereverb-bs"
+       ],
+       "input": "mix",
+       "outputs": [
+        "dry",
+        "reverb"
+       ]
+      }
+     ],
+     "isolated_steps": [
+      {
+       "models": [
+        "leap-xe-voc"
+       ],
+       "input": "mix",
+       "outputs": [
+        "instrumental"
+       ]
+      },
+      {
+       "models": [
+        "dereverb-bs"
+       ],
+       "input": "vocals",
+       "outputs": [
+        "dry",
+        "reverb"
+       ]
+      }
+     ],
+     "split_steps": [
+      {
+       "models": [
+        "dereverb-bs"
+       ],
+       "input": "mix",
+       "outputs": [
+        "dry",
+        "reverb"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "gentle",
+     "label": "Gentle",
+     "blurb": "anvuew Mel de-reverb, less aggressive",
+     "models": [
+      "dereverb-gentle"
+     ],
+     "steps": [
+      {
+       "models": [
+        "dereverb-gentle"
+       ],
+       "input": "mix",
+       "outputs": [
+        "dry",
+        "reverb"
+       ]
+      }
+     ],
+     "isolated_steps": [
+      {
+       "models": [
+        "leap-xe-voc"
+       ],
+       "input": "mix",
+       "outputs": [
+        "instrumental"
+       ]
+      },
+      {
+       "models": [
+        "dereverb-gentle"
+       ],
+       "input": "vocals",
+       "outputs": [
+        "dry",
+        "reverb"
+       ]
+      }
+     ],
+     "split_steps": [
+      {
+       "models": [
+        "dereverb-gentle"
+       ],
+       "input": "mix",
+       "outputs": [
+        "dry",
+        "reverb"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "denoise",
+   "label": "Denoise",
+   "blurb": "Take out hiss, hum and background noise",
+   "group": "clean",
+   "stems": [
+    "clean",
+    "noise"
+   ],
+   "isolatable": true,
+   "splittable": false,
+   "default_tier": "best",
+   "tiers": [
+    {
+     "id": "mild",
+     "label": "Mild",
+     "blurb": "aufr33 denoise with half the noise left in",
+     "models": [
+      "denoise"
+     ],
+     "steps": [
+      {
+       "models": [
+        "denoise"
+       ],
+       "input": "mix",
+       "outputs": [
+        "clean",
+        "noise"
+       ]
+      }
+     ],
+     "isolated_steps": [
+      {
+       "models": [
+        "leap-xe-voc"
+       ],
+       "input": "mix",
+       "outputs": [
+        "instrumental"
+       ]
+      },
+      {
+       "models": [
+        "denoise"
+       ],
+       "input": "vocals",
+       "outputs": [
+        "clean",
+        "noise"
+       ]
+      }
+     ],
+     "split_steps": [
+      {
+       "models": [
+        "denoise"
+       ],
+       "input": "mix",
+       "outputs": [
+        "clean",
+        "noise"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "best",
+     "label": "Normal",
+     "blurb": "aufr33 denoise",
+     "models": [
+      "denoise"
+     ],
+     "steps": [
+      {
+       "models": [
+        "denoise"
+       ],
+       "input": "mix",
+       "outputs": [
+        "clean",
+        "noise"
+       ]
+      }
+     ],
+     "isolated_steps": [
+      {
+       "models": [
+        "leap-xe-voc"
+       ],
+       "input": "mix",
+       "outputs": [
+        "instrumental"
+       ]
+      },
+      {
+       "models": [
+        "denoise"
+       ],
+       "input": "vocals",
+       "outputs": [
+        "clean",
+        "noise"
+       ]
+      }
+     ],
+     "split_steps": [
+      {
+       "models": [
+        "denoise"
+       ],
+       "input": "mix",
+       "outputs": [
+        "clean",
+        "noise"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "strong",
+     "label": "Aggressive",
+     "blurb": "aufr33 denoise, aggressive",
+     "models": [
+      "denoise-strong"
+     ],
+     "steps": [
+      {
+       "models": [
+        "denoise-strong"
+       ],
+       "input": "mix",
+       "outputs": [
+        "clean",
+        "noise"
+       ]
+      }
+     ],
+     "isolated_steps": [
+      {
+       "models": [
+        "leap-xe-voc"
+       ],
+       "input": "mix",
+       "outputs": [
+        "instrumental"
+       ]
+      },
+      {
+       "models": [
+        "denoise-strong"
+       ],
+       "input": "vocals",
+       "outputs": [
+        "clean",
+        "noise"
+       ]
+      }
+     ],
+     "split_steps": [
+      {
+       "models": [
+        "denoise-strong"
+       ],
+       "input": "mix",
+       "outputs": [
+        "clean",
+        "noise"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "crowd",
+   "label": "Crowd",
+   "blurb": "Pull audience noise and applause out of live recordings",
+   "group": "clean",
+   "stems": [
+    "clean",
+    "crowd"
+   ],
+   "isolatable": false,
+   "splittable": false,
+   "default_tier": "best",
+   "tiers": [
+    {
+     "id": "best",
+     "label": "Best",
+     "blurb": "aufr33 and viperx crowd model",
+     "models": [
+      "crowd"
+     ],
+     "steps": [
+      {
+       "models": [
+        "crowd"
+       ],
+       "input": "mix",
+       "outputs": [
+        "crowd",
+        "clean"
+       ]
+      }
+     ],
+     "isolated_steps": [
+      {
+       "models": [
+        "crowd"
+       ],
+       "input": "mix",
+       "outputs": [
+        "crowd",
+        "clean"
+       ]
+      }
+     ],
+     "split_steps": [
+      {
+       "models": [
+        "crowd"
+       ],
+       "input": "mix",
+       "outputs": [
+        "crowd",
+        "clean"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "strings",
+   "label": "Strings",
+   "blurb": "Violins, violas, cellos and string pads in one stem, the rest of the song in the other",
+   "group": "instrument",
+   "stems": [
+    "strings",
+    "other"
+   ],
+   "isolatable": false,
+   "splittable": false,
+   "default_tier": "best",
+   "tiers": [
+    {
+     "id": "best",
+     "label": "Best",
+     "blurb": "One stem of the Mega 53 model",
+     "models": [
+      "mega-strings"
+     ],
+     "steps": [
+      {
+       "models": [
+        "mega-strings"
+       ],
+       "input": "mix",
+       "outputs": [
+        "strings",
+        "other"
+       ]
+      }
+     ],
+     "isolated_steps": [
+      {
+       "models": [
+        "mega-strings"
+       ],
+       "input": "mix",
+       "outputs": [
+        "strings",
+        "other"
+       ]
+      }
+     ],
+     "split_steps": [
+      {
+       "models": [
+        "mega-strings"
+       ],
+       "input": "mix",
+       "outputs": [
+        "strings",
+        "other"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "brass",
+   "label": "Brass",
+   "blurb": "Trumpets, trombones, horns and tuba in one stem, the rest of the song in the other",
+   "group": "instrument",
+   "stems": [
+    "brass",
+    "other"
+   ],
+   "isolatable": false,
+   "splittable": false,
+   "default_tier": "best",
+   "tiers": [
+    {
+     "id": "best",
+     "label": "Best",
+     "blurb": "One stem of the Mega 53 model",
+     "models": [
+      "mega-brass"
+     ],
+     "steps": [
+      {
+       "models": [
+        "mega-brass"
+       ],
+       "input": "mix",
+       "outputs": [
+        "brass",
+        "other"
+       ]
+      }
+     ],
+     "isolated_steps": [
+      {
+       "models": [
+        "mega-brass"
+       ],
+       "input": "mix",
+       "outputs": [
+        "brass",
+        "other"
+       ]
+      }
+     ],
+     "split_steps": [
+      {
+       "models": [
+        "mega-brass"
+       ],
+       "input": "mix",
+       "outputs": [
+        "brass",
+        "other"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "woodwind",
+   "label": "Woodwind",
+   "blurb": "Flutes, clarinets, oboes, bassoons and saxophones in one stem, the rest of the song in the other",
+   "group": "instrument",
+   "stems": [
+    "woodwind",
+    "other"
+   ],
+   "isolatable": false,
+   "splittable": false,
+   "default_tier": "best",
+   "tiers": [
+    {
+     "id": "best",
+     "label": "Best",
+     "blurb": "One stem of the Mega 53 model",
+     "models": [
+      "mega-woodwind"
+     ],
+     "steps": [
+      {
+       "models": [
+        "mega-woodwind"
+       ],
+       "input": "mix",
+       "outputs": [
+        "woodwind",
+        "other"
+       ]
+      }
+     ],
+     "isolated_steps": [
+      {
+       "models": [
+        "mega-woodwind"
+       ],
+       "input": "mix",
+       "outputs": [
+        "woodwind",
+        "other"
+       ]
+      }
+     ],
+     "split_steps": [
+      {
+       "models": [
+        "mega-woodwind"
+       ],
+       "input": "mix",
+       "outputs": [
+        "woodwind",
+        "other"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "saxophone",
+   "label": "Saxophone",
+   "blurb": "Saxophones alone in one stem, the rest of the song in the other",
+   "group": "instrument",
+   "stems": [
+    "saxophone",
+    "other"
+   ],
+   "isolatable": false,
+   "splittable": false,
+   "default_tier": "best",
+   "tiers": [
+    {
+     "id": "best",
+     "label": "Best",
+     "blurb": "One stem of the Mega 53 model",
+     "models": [
+      "mega-saxophone"
+     ],
+     "steps": [
+      {
+       "models": [
+        "mega-saxophone"
+       ],
+       "input": "mix",
+       "outputs": [
+        "saxophone",
+        "other"
+       ]
+      }
+     ],
+     "isolated_steps": [
+      {
+       "models": [
+        "mega-saxophone"
+       ],
+       "input": "mix",
+       "outputs": [
+        "saxophone",
+        "other"
+       ]
+      }
+     ],
+     "split_steps": [
+      {
+       "models": [
+        "mega-saxophone"
+       ],
+       "input": "mix",
+       "outputs": [
+        "saxophone",
+        "other"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "flute",
+   "label": "Flute",
+   "blurb": "Flutes alone in one stem, the rest of the song in the other",
+   "group": "instrument",
+   "stems": [
+    "flute",
+    "other"
+   ],
+   "isolatable": false,
+   "splittable": false,
+   "default_tier": "best",
+   "tiers": [
+    {
+     "id": "best",
+     "label": "Best",
+     "blurb": "One stem of the Mega 53 model",
+     "models": [
+      "mega-flute"
+     ],
+     "steps": [
+      {
+       "models": [
+        "mega-flute"
+       ],
+       "input": "mix",
+       "outputs": [
+        "flute",
+        "other"
+       ]
+      }
+     ],
+     "isolated_steps": [
+      {
+       "models": [
+        "mega-flute"
+       ],
+       "input": "mix",
+       "outputs": [
+        "flute",
+        "other"
+       ]
+      }
+     ],
+     "split_steps": [
+      {
+       "models": [
+        "mega-flute"
+       ],
+       "input": "mix",
+       "outputs": [
+        "flute",
+        "other"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "organ",
+   "label": "Organ",
+   "blurb": "Church, Hammond and other organs in one stem, the rest of the song in the other",
+   "group": "instrument",
+   "stems": [
+    "organ",
+    "other"
+   ],
+   "isolatable": false,
+   "splittable": false,
+   "default_tier": "best",
+   "tiers": [
+    {
+     "id": "best",
+     "label": "Best",
+     "blurb": "One stem of the Mega 53 model",
+     "models": [
+      "mega-organ"
+     ],
+     "steps": [
+      {
+       "models": [
+        "mega-organ"
+       ],
+       "input": "mix",
+       "outputs": [
+        "organ",
+        "other"
+       ]
+      }
+     ],
+     "isolated_steps": [
+      {
+       "models": [
+        "mega-organ"
+       ],
+       "input": "mix",
+       "outputs": [
+        "organ",
+        "other"
+       ]
+      }
+     ],
+     "split_steps": [
+      {
+       "models": [
+        "mega-organ"
+       ],
+       "input": "mix",
+       "outputs": [
+        "organ",
+        "other"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "synth",
+   "label": "Synth",
+   "blurb": "Synth leads, pads and basses in one stem, the rest of the song in the other",
+   "group": "instrument",
+   "stems": [
+    "synth",
+    "other"
+   ],
+   "isolatable": false,
+   "splittable": false,
+   "default_tier": "best",
+   "tiers": [
+    {
+     "id": "best",
+     "label": "Best",
+     "blurb": "One stem of the Mega 53 model",
+     "models": [
+      "mega-synth"
+     ],
+     "steps": [
+      {
+       "models": [
+        "mega-synth"
+       ],
+       "input": "mix",
+       "outputs": [
+        "synth",
+        "other"
+       ]
+      }
+     ],
+     "isolated_steps": [
+      {
+       "models": [
+        "mega-synth"
+       ],
+       "input": "mix",
+       "outputs": [
+        "synth",
+        "other"
+       ]
+      }
+     ],
+     "split_steps": [
+      {
+       "models": [
+        "mega-synth"
+       ],
+       "input": "mix",
+       "outputs": [
+        "synth",
+        "other"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "acoustic-guitar",
+   "label": "Acoustic guitar",
+   "blurb": "Acoustic guitars, without the electric ones in one stem, the rest of the song in the other",
+   "group": "instrument",
+   "stems": [
+    "acoustic-guitar",
+    "other"
+   ],
+   "isolatable": false,
+   "splittable": false,
+   "default_tier": "best",
+   "tiers": [
+    {
+     "id": "best",
+     "label": "Best",
+     "blurb": "One stem of the Mega 53 model",
+     "models": [
+      "mega-acoustic-guitar"
+     ],
+     "steps": [
+      {
+       "models": [
+        "mega-acoustic-guitar"
+       ],
+       "input": "mix",
+       "outputs": [
+        "acoustic-guitar",
+        "other"
+       ]
+      }
+     ],
+     "isolated_steps": [
+      {
+       "models": [
+        "mega-acoustic-guitar"
+       ],
+       "input": "mix",
+       "outputs": [
+        "acoustic-guitar",
+        "other"
+       ]
+      }
+     ],
+     "split_steps": [
+      {
+       "models": [
+        "mega-acoustic-guitar"
+       ],
+       "input": "mix",
+       "outputs": [
+        "acoustic-guitar",
+        "other"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "electric-guitar",
+   "label": "Electric guitar",
+   "blurb": "Electric guitars, without the acoustic ones in one stem, the rest of the song in the other",
+   "group": "instrument",
+   "stems": [
+    "electric-guitar",
+    "other"
+   ],
+   "isolatable": false,
+   "splittable": false,
+   "default_tier": "best",
+   "tiers": [
+    {
+     "id": "best",
+     "label": "Best",
+     "blurb": "One stem of the Mega 53 model",
+     "models": [
+      "mega-electric-guitar"
+     ],
+     "steps": [
+      {
+       "models": [
+        "mega-electric-guitar"
+       ],
+       "input": "mix",
+       "outputs": [
+        "electric-guitar",
+        "other"
+       ]
+      }
+     ],
+     "isolated_steps": [
+      {
+       "models": [
+        "mega-electric-guitar"
+       ],
+       "input": "mix",
+       "outputs": [
+        "electric-guitar",
+        "other"
+       ]
+      }
+     ],
+     "split_steps": [
+      {
+       "models": [
+        "mega-electric-guitar"
+       ],
+       "input": "mix",
+       "outputs": [
+        "electric-guitar",
+        "other"
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "models": {
+  "resurrection-voc": {
+   "id": "resurrection-voc",
+   "label": "Resurrection vocals",
+   "author": "unwa",
+   "license": "Not stated by the author",
+   "source": "https://huggingface.co/pcunwa/BS-Roformer-Resurrection",
+   "scores": {
+    "vocals": 11.34,
+    "instrumental": 17.64
+   },
+   "note": "",
+   "size": 204513097,
+   "stems": [
+    "instrumental",
+    "vocals"
+   ]
+  },
+  "leap-xe-voc": {
+   "id": "leap-xe-voc",
+   "label": "Leap Xe vocals",
+   "author": "unwa",
+   "license": "Not stated by the author",
+   "source": "https://huggingface.co/pcunwa/BS-Roformer-Leap",
+   "scores": {
+    "vocals": 11.76,
+    "instrumental": 18.07
+   },
+   "note": "",
+   "size": 267799041,
+   "stems": [
+    "instrumental",
+    "vocals"
+   ]
+  },
+  "anvuew-ft1": {
+   "id": "anvuew-ft1",
+   "label": "BS-RoFormer ft1",
+   "author": "anvuew",
+   "license": "GPL-3.0",
+   "source": "https://huggingface.co/anvuew/BS-RoFormer",
+   "scores": {
+    "vocals": 11.54,
+    "instrumental": 17.85
+   },
+   "note": "",
+   "size": 204495281,
+   "stems": [
+    "instrumental",
+    "vocals"
+   ]
+  },
+  "deux": {
+   "id": "deux",
+   "label": "Deux",
+   "author": "becruily",
+   "license": "CC-BY-NC-4.0",
+   "source": "https://huggingface.co/becruily/mel-band-roformer-deux",
+   "scores": {
+    "vocals": 11.37,
+    "instrumental": 17.55
+   },
+   "note": "",
+   "size": 435007990,
+   "stems": [
+    "instrumental",
+    "vocals"
+   ]
+  },
+  "resurrection-inst": {
+   "id": "resurrection-inst",
+   "label": "Resurrection instrumental",
+   "author": "unwa",
+   "license": "Not stated by the author",
+   "source": "https://huggingface.co/pcunwa/BS-Roformer-Resurrection",
+   "scores": {
+    "instrumental": 17.25
+   },
+   "note": "",
+   "size": 204485380,
+   "stems": [
+    "instrumental",
+    "vocals"
+   ]
+  },
+  "leap-inst": {
+   "id": "leap-inst",
+   "label": "Leap instrumental",
+   "author": "unwa",
+   "license": "Not stated by the author",
+   "source": "https://huggingface.co/pcunwa/BS-Roformer-Leap",
+   "scores": {
+    "instrumental": 17.76
+   },
+   "note": "",
+   "size": 238214193,
+   "stems": [
+    "instrumental",
+    "vocals"
+   ]
+  },
+  "becruily-inst": {
+   "id": "becruily-inst",
+   "label": "Instrumental",
+   "author": "becruily",
+   "license": "Not stated by the author",
+   "source": "https://huggingface.co/becruily/mel-band-roformer-instrumental",
+   "scores": {},
+   "note": "",
+   "size": 913108636,
+   "stems": [
+    "instrumental",
+    "vocals"
+   ]
+  },
+  "fv7z": {
+   "id": "fv7z",
+   "label": "Instrumental Fv7z",
+   "author": "Gabox",
+   "license": "Not stated by the author",
+   "source": "https://huggingface.co/GaboxR67/MelBandRoformers",
+   "scores": {},
+   "note": "",
+   "size": 913032115,
+   "stems": [
+    "instrumental",
+    "vocals"
+   ]
+  },
+  "karaoke-anvuew": {
+   "id": "karaoke-anvuew",
+   "label": "Karaoke",
+   "author": "anvuew",
+   "license": "GPL-3.0",
+   "source": "https://huggingface.co/anvuew/karaoke_bs_roformer",
+   "scores": {
+    "lead": 10.2
+   },
+   "note": "",
+   "size": 204488898,
+   "stems": [
+    "backing",
+    "lead"
+   ]
+  },
+  "karaoke-frazer": {
+   "id": "karaoke-frazer",
+   "label": "Karaoke (frazer)",
+   "author": "frazer and becruily",
+   "license": "Not stated by the author",
+   "source": "https://huggingface.co/becruily/bs-roformer-karaoke",
+   "scores": {
+    "lead": 10.06
+   },
+   "note": "",
+   "size": 204438810,
+   "stems": [
+    "backing",
+    "lead"
+   ]
+  },
+  "karaoke-gabox": {
+   "id": "karaoke-gabox",
+   "label": "Karaoke IS",
+   "author": "Gabox",
+   "license": "Not stated by the author",
+   "source": "https://huggingface.co/GaboxR67/MelBandRoformers",
+   "scores": {},
+   "note": "",
+   "size": 204485447,
+   "stems": [
+    "backing",
+    "lead"
+   ]
+  },
+  "sw": {
+   "id": "sw",
+   "label": "BS-RoFormer SW",
+   "author": "unknown",
+   "license": "Unknown",
+   "source": "https://github.com/nomadkaraoke/python-audio-separator",
+   "scores": {
+    "vocals": 11.3,
+    "drums": 14.11,
+    "bass": 14.62,
+    "other": 8.72,
+    "guitar": 9.01,
+    "piano": 7.8
+   },
+   "note": "Reportedly extracted from Apple Logic Pro; the original upload is gone and this copy is mirrored by audio-separator. Its license is unknown, so treat output as personal use only.",
+   "size": 699416805,
+   "stems": [
+    "bass",
+    "drums",
+    "guitar",
+    "other",
+    "piano",
+    "vocals"
+   ]
+  },
+  "htdemucs": {
+   "id": "htdemucs",
+   "label": "HT Demucs",
+   "author": "Alexandre Défossez",
+   "license": "MIT",
+   "source": "https://github.com/adefossez/demucs",
+   "scores": {},
+   "note": "",
+   "size": 84141932,
+   "stems": [
+    "bass",
+    "drums",
+    "other",
+    "vocals"
+   ]
+  },
+  "scformer-small": {
+   "id": "scformer-small",
+   "label": "SC-Former Small",
+   "author": "Roman Solovyev (ZFTurbo)",
+   "license": "MIT",
+   "source": "https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/tag/v1.0.24",
+   "scores": {},
+   "note": "MUSDB18HQ + MoisesDB weights. Upstream reports 9.38 dB average SDR on MUSDB18HQ.",
+   "size": 40272560,
+   "stems": [
+    "bass",
+    "drums",
+    "other",
+    "vocals"
+   ]
+  },
+  "subroformer-base": {
+   "id": "subroformer-base",
+   "label": "SubRoformer Base",
+   "author": "ArchiMickey",
+   "license": "MIT",
+   "source": "https://github.com/ArchiMickey/SubRoformer",
+   "scores": {},
+   "note": "Native 48 kHz. MSST reports 10.42 dB average SDR on MUSDB18-HQ; GPU advised.",
+   "size": 207441887,
+   "stems": [
+    "bass",
+    "drums",
+    "other",
+    "vocals"
+   ]
+  },
+  "drumsep-5": {
+   "id": "drumsep-5",
+   "label": "DrumSep 5-stem",
+   "author": "aufr33 and jarredou",
+   "license": "Not stated by the author",
+   "source": "https://huggingface.co/noblebarkrr/mvsepless_resources",
+   "scores": {
+    "kick": 16.66,
+    "snare": 11.53,
+    "toms": 12.33,
+    "hihat": 4.04,
+    "cymbals": 6.36
+   },
+   "note": "The authors' original upload is gone; this is a community mirror pinned by checksum.",
+   "size": 437649819,
+   "stems": [
+    "cymbals",
+    "hihat",
+    "kick",
+    "snare",
+    "toms"
+   ]
+  },
+  "dereverb-bs": {
+   "id": "dereverb-bs",
+   "label": "De-reverb",
+   "author": "anvuew",
+   "license": "GPL-3.0",
+   "source": "https://huggingface.co/anvuew/dereverb_bs_roformer",
+   "scores": {},
+   "note": "",
+   "size": 204498686,
+   "stems": [
+    "dry",
+    "reverb"
+   ]
+  },
+  "dereverb-gentle": {
+   "id": "dereverb-gentle",
+   "label": "De-reverb, less aggressive",
+   "author": "anvuew",
+   "license": "GPL-3.0",
+   "source": "https://huggingface.co/anvuew/dereverb_mel_band_roformer",
+   "scores": {},
+   "note": "",
+   "size": 913109424,
+   "stems": [
+    "dry",
+    "reverb"
+   ]
+  },
+  "denoise": {
+   "id": "denoise",
+   "label": "Denoise",
+   "author": "aufr33",
+   "license": "Not stated by the author",
+   "source": "https://github.com/nomadkaraoke/python-audio-separator",
+   "scores": {},
+   "note": "",
+   "size": 913098921,
+   "stems": [
+    "clean",
+    "noise"
+   ]
+  },
+  "denoise-strong": {
+   "id": "denoise-strong",
+   "label": "Denoise, aggressive",
+   "author": "aufr33",
+   "license": "Not stated by the author",
+   "source": "https://github.com/nomadkaraoke/python-audio-separator",
+   "scores": {},
+   "note": "",
+   "size": 913098921,
+   "stems": [
+    "clean",
+    "noise"
+   ]
+  },
+  "crowd": {
+   "id": "crowd",
+   "label": "Crowd removal",
+   "author": "aufr33 and viperx",
+   "license": "Not stated by the author",
+   "source": "https://github.com/nomadkaraoke/python-audio-separator",
+   "scores": {},
+   "note": "",
+   "size": 913098422,
+   "stems": [
+    "clean",
+    "crowd"
+   ]
+  },
+  "mega-strings": {
+   "id": "mega-strings",
+   "label": "Mega 53 strings",
+   "author": "Roman Solovyev (ZFTurbo)",
+   "license": "MIT",
+   "source": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems",
+   "scores": {},
+   "note": "One stem of ZFTurbo's 53-stem model, cut out and hosted by noblebarkrr.",
+   "size": 77619966,
+   "stems": [
+    "other",
+    "strings"
+   ]
+  },
+  "mega-brass": {
+   "id": "mega-brass",
+   "label": "Mega 53 brass",
+   "author": "Roman Solovyev (ZFTurbo)",
+   "license": "MIT",
+   "source": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems",
+   "scores": {},
+   "note": "One stem of ZFTurbo's 53-stem model, cut out and hosted by noblebarkrr.",
+   "size": 77618552,
+   "stems": [
+    "brass",
+    "other"
+   ]
+  },
+  "mega-woodwind": {
+   "id": "mega-woodwind",
+   "label": "Mega 53 woodwind",
+   "author": "Roman Solovyev (ZFTurbo)",
+   "license": "MIT",
+   "source": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems",
+   "scores": {},
+   "note": "One stem of ZFTurbo's 53-stem model, cut out and hosted by noblebarkrr.",
+   "size": 77620673,
+   "stems": [
+    "other",
+    "woodwind"
+   ]
+  },
+  "mega-saxophone": {
+   "id": "mega-saxophone",
+   "label": "Mega 53 saxophone",
+   "author": "Roman Solovyev (ZFTurbo)",
+   "license": "MIT",
+   "source": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems",
+   "scores": {},
+   "note": "One stem of ZFTurbo's 53-stem model, cut out and hosted by noblebarkrr.",
+   "size": 77621380,
+   "stems": [
+    "other",
+    "saxophone"
+   ]
+  },
+  "mega-flute": {
+   "id": "mega-flute",
+   "label": "Mega 53 flute",
+   "author": "Roman Solovyev (ZFTurbo)",
+   "license": "MIT",
+   "source": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems",
+   "scores": {},
+   "note": "One stem of ZFTurbo's 53-stem model, cut out and hosted by noblebarkrr.",
+   "size": 77618552,
+   "stems": [
+    "flute",
+    "other"
+   ]
+  },
+  "mega-organ": {
+   "id": "mega-organ",
+   "label": "Mega 53 organ",
+   "author": "Roman Solovyev (ZFTurbo)",
+   "license": "MIT",
+   "source": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems",
+   "scores": {},
+   "note": "One stem of ZFTurbo's 53-stem model, cut out and hosted by noblebarkrr.",
+   "size": 77618552,
+   "stems": [
+    "organ",
+    "other"
+   ]
+  },
+  "mega-synth": {
+   "id": "mega-synth",
+   "label": "Mega 53 synth",
+   "author": "Roman Solovyev (ZFTurbo)",
+   "license": "MIT",
+   "source": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems",
+   "scores": {},
+   "note": "One stem of ZFTurbo's 53-stem model, cut out and hosted by noblebarkrr.",
+   "size": 77618552,
+   "stems": [
+    "other",
+    "synth"
+   ]
+  },
+  "mega-acoustic-guitar": {
+   "id": "mega-acoustic-guitar",
+   "label": "Mega 53 acoustic guitar",
+   "author": "Roman Solovyev (ZFTurbo)",
+   "license": "MIT",
+   "source": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems",
+   "scores": {},
+   "note": "One stem of ZFTurbo's 53-stem model, cut out and hosted by noblebarkrr.",
+   "size": 77625622,
+   "stems": [
+    "acoustic-guitar",
+    "other"
+   ]
+  },
+  "mega-electric-guitar": {
+   "id": "mega-electric-guitar",
+   "label": "Mega 53 electric guitar",
+   "author": "Roman Solovyev (ZFTurbo)",
+   "license": "MIT",
+   "source": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems",
+   "scores": {},
+   "note": "One stem of ZFTurbo's 53-stem model, cut out and hosted by noblebarkrr.",
+   "size": 77625622,
+   "stems": [
+    "electric-guitar",
+    "other"
+   ]
+  }
+ },
+ "formats": [
+  "wav",
+  "flac",
+  "mp3"
+ ],
+ "modes": [
+  "balanced",
+  "clear",
+  "deep"
+ ],
+ "files": {
+  "resurrection-voc": [
+   {
+    "name": "bs_roformer_vocals_resurrection_unwa.ckpt",
+    "url": "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/bs_roformer_vocals_resurrection_unwa.ckpt",
+    "size": 204510749,
+    "sha256": "9dbfe5cb572e4ed32a15ec727d7bd06c8d7aba97509e6fda5bc008bb1e0b2dd5"
+   },
+   {
+    "name": "config_bs_roformer_vocals_resurrection_unwa.yaml",
+    "url": "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/config_bs_roformer_vocals_resurrection_unwa.yaml",
+    "size": 2348,
+    "sha256": "7d6010fdc12a4919c886b099b2567ec475ae2fa8b0acf438bd83385bc0cb31d9"
+   }
+  ],
+  "leap-xe-voc": [
+   {
+    "name": "bs_leap_xe_voc.ckpt",
+    "url": "https://huggingface.co/pcunwa/BS-Roformer-Leap/resolve/main/Xe/bs_leap_xe_voc.ckpt",
+    "size": 267796851,
+    "sha256": "b739c1d2d87a81cd3dd3844ed9ad0bd678708c7a0a761a03a1aaff9af79a096d"
+   },
+   {
+    "name": "leap_xe_config_voc.yaml",
+    "url": "https://huggingface.co/pcunwa/BS-Roformer-Leap/resolve/main/Xe/leap_xe_config_voc.yaml",
+    "size": 2190,
+    "sha256": "d3cb8c84be2e9bcbc64c1086e2256dc097ab5addebc5ce507818e90ff8cbdc25"
+   }
+  ],
+  "anvuew-ft1": [
+   {
+    "name": "bs_roformer_ft1_anvuew_sdr_12.55.ckpt",
+    "url": "https://huggingface.co/anvuew/BS-RoFormer/resolve/main/bs_roformer_ft1_anvuew_sdr_12.55.ckpt",
+    "size": 204493312,
+    "sha256": "60347271e8493fdff28ef558c3b2297afb869a1f4462594ed548038264bec395"
+   },
+   {
+    "name": "config_bs_roformer_ft1_anvuew.yaml",
+    "url": "https://huggingface.co/anvuew/BS-RoFormer/resolve/main/config.yaml",
+    "size": 1969,
+    "sha256": "033e57abee226a480ef410e0631b9fe00e8b7bc9a3bb5fe55659d0b43a238701"
+   }
+  ],
+  "deux": [
+   {
+    "name": "becruily_deux.ckpt",
+    "url": "https://huggingface.co/becruily/mel-band-roformer-deux/resolve/main/becruily_deux.ckpt",
+    "size": 435006815,
+    "sha256": "10255c02295bf3e3865d4ee50ff752d7b19b124ed5fd93b147babc4333eda3aa"
+   },
+   {
+    "name": "config_deux_becruily.yaml",
+    "url": "https://huggingface.co/becruily/mel-band-roformer-deux/resolve/main/config_deux_becruily.yaml",
+    "size": 1175,
+    "sha256": "bb3ea9bce37ca96d63568490d5a92d7e41df3d7726788b6970c10d89eb62d902"
+   }
+  ],
+  "resurrection-inst": [
+   {
+    "name": "bs_roformer_instrumental_resurrection_unwa.ckpt",
+    "url": "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/bs_roformer_instrumental_resurrection_unwa.ckpt",
+    "size": 204483033,
+    "sha256": "16311025a5133ae6411760ccfe9e3e66b31a01d9d8bec0a03fa7ec4bedac7a15"
+   },
+   {
+    "name": "config_bs_roformer_instrumental_resurrection_unwa.yaml",
+    "url": "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/config_bs_roformer_instrumental_resurrection_unwa.yaml",
+    "size": 2347,
+    "sha256": "d28c16f35e3118c8db3b5b28320d70e3fbb7ab46ab1ff1e60e0332b1e5871ba1"
+   }
+  ],
+  "leap-inst": [
+   {
+    "name": "bs_roformer_leap_inst.ckpt",
+    "url": "https://huggingface.co/pcunwa/BS-Roformer-Leap/resolve/main/bs_roformer_leap_inst.ckpt",
+    "size": 238212233,
+    "sha256": "1459b5eb70d7e1a805d8d080cb0d1abfcd06dc3931daedecad59944a8f7a0a57"
+   },
+   {
+    "name": "bs_leap_inst_conf.yaml",
+    "url": "https://huggingface.co/pcunwa/BS-Roformer-Leap/resolve/main/bs_leap_inst_conf.yaml",
+    "size": 1960,
+    "sha256": "2004e01f7019e9dd7bad44dd213b337dd055806811266f0f0ac925b3da33cb29"
+   }
+  ],
+  "becruily-inst": [
+   {
+    "name": "mel_band_roformer_instrumental_becruily.ckpt",
+    "url": "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/mel_band_roformer_instrumental_becruily.ckpt",
+    "size": 913106900,
+    "sha256": "a8da6632a1c25efb1c9be783ce9ea367d226d4b918cd6c3717c8b1d7a396041d"
+   },
+   {
+    "name": "config_mel_band_roformer_instrumental_becruily.yaml",
+    "url": "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/config_mel_band_roformer_instrumental_becruily.yaml",
+    "size": 1736,
+    "sha256": "a222235643d329817a1123d82d8eb38392d919e90ed597e053de49c092d3b442"
+   }
+  ],
+  "fv7z": [
+   {
+    "name": "mel_band_roformer_instrumental_fv7z_gabox.ckpt",
+    "url": "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/mel_band_roformer_instrumental_fv7z_gabox.ckpt",
+    "size": 913031195,
+    "sha256": "ef229f0dcd370c1767e4292981c59e5248814da45f32bfacebcc0f28adaa30a1"
+   },
+   {
+    "name": "config_mel_band_roformer_instrumental_gabox.yaml",
+    "url": "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/config_mel_band_roformer_instrumental_gabox.yaml",
+    "size": 920,
+    "sha256": "723af6755b5624be0a58351a13c930c472b51ef677cf2c7943394fefed7c3d4d"
+   }
+  ],
+  "karaoke-anvuew": [
+   {
+    "name": "bs_roformer_karaoke_anvuew.ckpt",
+    "url": "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/bs_roformer_karaoke_anvuew.ckpt",
+    "size": 204486925,
+    "sha256": "206d04757cb5f75ca3b55f8a0a48f5c26aa2351d4ff3c7adbfc9affa30ea3ae4"
+   },
+   {
+    "name": "config_bs_roformer_karaoke_anvuew.yaml",
+    "url": "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/config_bs_roformer_karaoke_anvuew.yaml",
+    "size": 1973,
+    "sha256": "5cb3f127ecbc6a8e37f31ea7e05f60f360a44da43e857bde805b7b68558f6338"
+   }
+  ],
+  "karaoke-frazer": [
+   {
+    "name": "bs_roformer_karaoke_frazer_becruily.ckpt",
+    "url": "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/bs_roformer_karaoke_frazer_becruily.ckpt",
+    "size": 204436907,
+    "sha256": "eb90ee24c1154d83fbcfd27e96182f19e061557cc6e4746953125e08c29389f9"
+   },
+   {
+    "name": "config_bs_roformer_karaoke_frazer_becruily.yaml",
+    "url": "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/config_bs_roformer_karaoke_frazer_becruily.yaml",
+    "size": 1903,
+    "sha256": "1d3b58b473025183d0d3c91e7a444cb5f1418d9f34e8f46b8d2fb10d2cc8ab34"
+   }
+  ],
+  "karaoke-gabox": [
+   {
+    "name": "bs_karaoke_gabox_IS.ckpt",
+    "url": "https://huggingface.co/GaboxR67/MelBandRoformers/resolve/main/bsroformers/bs_karaoke_gabox_IS.ckpt",
+    "size": 204483448,
+    "sha256": "db8357825398d4231031ad1ab4aa12a94bcaad8d67e8ce5e4b3c5b48fdee1d4f"
+   },
+   {
+    "name": "karaoke_bs_roformer_gabox.yaml",
+    "url": "https://huggingface.co/GaboxR67/MelBandRoformers/resolve/main/bsroformers/karaoke_bs_roformer.yaml",
+    "size": 1999,
+    "sha256": "ee6ce776404db78dc115179a9f5ca67c06dd379fbd2611890f3637a3caa14b7c"
+   }
+  ],
+  "sw": [
+   {
+    "name": "BS-Roformer-SW.ckpt",
+    "url": "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/BS-Roformer-SW.ckpt",
+    "size": 699412152,
+    "sha256": "24e7d35ee9c64415673d3fd33e06a67cac2c103c5df6267ba1576459c775916e"
+   },
+   {
+    "name": "BS-Roformer-SW.yaml",
+    "url": "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/BS-Roformer-SW.yaml",
+    "size": 4653,
+    "sha256": "b558996f1e25eb48798bd6502505a5de94c4f966d6edfb1a0420f06cc40b501a"
+   }
+  ],
+  "htdemucs": [
+   {
+    "name": "htdemucs.yaml",
+    "url": "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/htdemucs.yaml",
+    "size": 21,
+    "sha256": "239c445d0b14454d541ad8bd9bb271c9e536d267e8a4625208744cbb2e7bb66c"
+   },
+   {
+    "name": "955717e8-8726e21a.th",
+    "url": "https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/955717e8-8726e21a.th",
+    "size": 84141911,
+    "sha256": "8726e21a993978c7ba086d3872e7608d7d5bfca646ca4aca459ffda844faa8b4"
+   }
+  ],
+  "scformer-small": [
+   {
+    "name": "scformer_fp16_musdb_moises_sdr_9.3759.ckpt",
+    "url": "https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.24/scformer_fp16_musdb_moises_sdr_9.3759.ckpt",
+    "size": 40268927,
+    "sha256": "34e1d65708d77491012aeeda3c0a84a6e8da67bc967c75bc2fabcb7ed541f3cb"
+   },
+   {
+    "name": "scformer_fp16_musdb_moises_sdr_9.3759.yaml",
+    "url": "https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.24/scformer_fp16_musdb_moises_sdr_9.3759.yaml",
+    "size": 3633,
+    "sha256": "b266174fc1333a3335f9808293d896df8878e7a73c0435b8bd1ea85e8f77de17"
+   }
+  ],
+  "subroformer-base": [
+   {
+    "name": "sub_roformer_base_4stem.ckpt",
+    "url": "https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.23/sub_roformer_base_4stem.ckpt",
+    "size": 207439223,
+    "sha256": "30dfa5fe92e2884cff47ea8c51ae25529c52b66f4cd0ab4f8b9bc77fc9342beb"
+   },
+   {
+    "name": "subroformer_base_4stem.yaml",
+    "url": "https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.23/subroformer_base_4stem.yaml",
+    "size": 2664,
+    "sha256": "10093109dad36c120235b0b9791163417415c3b9ef9a1f73de183595b39b12ee"
+   }
+  ],
+  "drumsep-5": [
+   {
+    "name": "mdx23c_drumsep_5stem_aufr33_jarredou.ckpt",
+    "url": "https://huggingface.co/noblebarkrr/mvsepless_resources/resolve/main/mdx23c/mdx23c_drumsep_5stem_aufr33_jarredou.ckpt",
+    "size": 437648758,
+    "sha256": "1f8e636fb674b88a52c8399fde9a4ebe2b72b065ca07eed4e03ab1c9f0bfb2e0"
+   },
+   {
+    "name": "mdx23c_drumsep_5stem_aufr33_jarredou_config.yaml",
+    "url": "https://huggingface.co/noblebarkrr/mvsepless_resources/resolve/main/mdx23c/mdx23c_drumsep_5stem_aufr33_jarredou_config.yaml",
+    "size": 1061,
+    "sha256": "b559768ab3209adb667d6d9c0bab2816107b03a86f75df432f9f275990ecb9bb"
+   }
+  ],
+  "dereverb-bs": [
+   {
+    "name": "dereverb_bs_roformer_anvuew_sdr_22.5050.ckpt",
+    "url": "https://huggingface.co/anvuew/dereverb_bs_roformer/resolve/main/dereverb_bs_roformer_anvuew_sdr_22.5050.ckpt",
+    "size": 204496717,
+    "sha256": "b4dfa4c4aa251c0afc303e5d512d904a1c2255e51d8d0dbfbddb18d740563d42"
+   },
+   {
+    "name": "config_dereverb_bs_roformer_anvuew.yaml",
+    "url": "https://huggingface.co/anvuew/dereverb_bs_roformer/resolve/main/config.yaml",
+    "size": 1969,
+    "sha256": "5022524393c946974ec160df81b82299cd0055fb1f1b51058cb251098d9a01b7"
+   }
+  ],
+  "dereverb-gentle": [
+   {
+    "name": "dereverb_mel_band_roformer_less_aggressive_anvuew_sdr_18.8050.ckpt",
+    "url": "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/dereverb_mel_band_roformer_less_aggressive_anvuew_sdr_18.8050.ckpt",
+    "size": 913107578,
+    "sha256": "0db8f1b41c00cead1112e967262a12802fd32e76c0c3a8eb207e772bae25d07b"
+   },
+   {
+    "name": "dereverb_mel_band_roformer_anvuew.yaml",
+    "url": "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/dereverb_mel_band_roformer_anvuew.yaml",
+    "size": 1846,
+    "sha256": "1599d9ea717ea2b5b3bc55d936f752b8d0f67baaa3de95acd6d03259a2f37784"
+   }
+  ],
+  "denoise": [
+   {
+    "name": "denoise_mel_band_roformer_aufr33_sdr_27.9959.ckpt",
+    "url": "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/denoise_mel_band_roformer_aufr33_sdr_27.9959.ckpt",
+    "size": 913097300,
+    "sha256": "7c1c39191edc34e942ca7f2346ce6b6c0e1208a5f76349ffce6f696bd12910de"
+   },
+   {
+    "name": "denoise_mel_band_roformer_aufr33_sdr_27.9959_config.yaml",
+    "url": "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/denoise_mel_band_roformer_aufr33_sdr_27.9959_config.yaml",
+    "size": 1621,
+    "sha256": "5d7d83b2e9d232da60941b717b0abdc345155d45cff3f79715cdb2790ba18c36"
+   }
+  ],
+  "denoise-strong": [
+   {
+    "name": "denoise_mel_band_roformer_aufr33_aggr_sdr_27.9768.ckpt",
+    "url": "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/denoise_mel_band_roformer_aufr33_aggr_sdr_27.9768.ckpt",
+    "size": 913097300,
+    "sha256": "a25e3b233722cd81e2de7b8e798a3fef29d4b9799ccacda60b0dc958a1e2a5bb"
+   },
+   {
+    "name": "denoise_mel_band_roformer_aufr33_aggr_sdr_27.9768_config.yaml",
+    "url": "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/denoise_mel_band_roformer_aufr33_aggr_sdr_27.9768_config.yaml",
+    "size": 1621,
+    "sha256": "5d7d83b2e9d232da60941b717b0abdc345155d45cff3f79715cdb2790ba18c36"
+   }
+  ],
+  "crowd": [
+   {
+    "name": "mel_band_roformer_crowd_aufr33_viperx_sdr_8.7144.ckpt",
+    "url": "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/mel_band_roformer_crowd_aufr33_viperx_sdr_8.7144.ckpt",
+    "size": 913096801,
+    "sha256": "ca8799531fe51c94172cc047226209ed48bf7d8c02e04671795a15d2a1c318af"
+   },
+   {
+    "name": "mel_band_roformer_crowd_aufr33_viperx_sdr_8.7144_config.yaml",
+    "url": "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/mel_band_roformer_crowd_aufr33_viperx_sdr_8.7144_config.yaml",
+    "size": 1621,
+    "sha256": "029e5dce3abae9d9895ea19449c2b1fe749417437751676474affe255846d0de"
+   }
+  ],
+  "mega-strings": [
+   {
+    "name": "bs_mega_53stem_strings_mvsep.ckpt",
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_strings_mvsep.ckpt",
+    "size": 77618398,
+    "sha256": "2e8b76ff287f6127e1f3dd927b56946784d368d5a40e7f4f74b1373a647675c5"
+   },
+   {
+    "name": "bs_mega_53stem_strings_mvsep_config.yaml",
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_strings_mvsep_config.yaml",
+    "size": 1568,
+    "sha256": "9734ce5f09a95ebc33260afc3ea48ce104898d25c4ca8eeb66ef301e4a3a6a6d"
+   }
+  ],
+  "mega-brass": [
+   {
+    "name": "bs_mega_53stem_brass_mvsep.ckpt",
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_brass_mvsep.ckpt",
+    "size": 77616988,
+    "sha256": "e7d7bf86a031f3253019ff9dc424485d8085946fc428ab66522c568ee17b8027"
+   },
+   {
+    "name": "bs_mega_53stem_brass_mvsep_config.yaml",
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_brass_mvsep_config.yaml",
+    "size": 1564,
+    "sha256": "bcd8b505b2718692111a5b18aedb001bda80339135985e4337a3abc842ad16ce"
+   }
+  ],
+  "mega-woodwind": [
+   {
+    "name": "bs_mega_53stem_woodwind_mvsep.ckpt",
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_woodwind_mvsep.ckpt",
+    "size": 77619103,
+    "sha256": "9a1335d2cd21cd4fdd6964e7ab96c9e9776b2643644f763e2f59bb6c53d39060"
+   },
+   {
+    "name": "bs_mega_53stem_woodwind_mvsep_config.yaml",
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_woodwind_mvsep_config.yaml",
+    "size": 1570,
+    "sha256": "ca22c9c7f14dc6dbe3c3d00ea0e16e6f5c7d40a14cb0be08ec0e6d25ff448fa1"
+   }
+  ],
+  "mega-saxophone": [
+   {
+    "name": "bs_mega_53stem_saxophone_mvsep.ckpt",
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_saxophone_mvsep.ckpt",
+    "size": 77619808,
+    "sha256": "7027da3852828194f224f5f822582a38015b0afc452fe3e407229084c10de6a9"
+   },
+   {
+    "name": "bs_mega_53stem_saxophone_mvsep_config.yaml",
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_saxophone_mvsep_config.yaml",
+    "size": 1572,
+    "sha256": "489715723cd49dadf3dda1b80eed991ea8e4cf24558e04929e03026421a87c36"
+   }
+  ],
+  "mega-flute": [
+   {
+    "name": "bs_mega_53stem_flute_mvsep.ckpt",
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_flute_mvsep.ckpt",
+    "size": 77616988,
+    "sha256": "65dfa1e2c093165812cbdf8945715e7f71566bc3a8196ecad3edce1d29bb2e45"
+   },
+   {
+    "name": "bs_mega_53stem_flute_mvsep_config.yaml",
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_flute_mvsep_config.yaml",
+    "size": 1564,
+    "sha256": "2fca5aef72353b12c965b6cfab5cc416298a9ae4ccf1063f52f8627a236fba3e"
+   }
+  ],
+  "mega-organ": [
+   {
+    "name": "bs_mega_53stem_organ_mvsep.ckpt",
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_organ_mvsep.ckpt",
+    "size": 77616988,
+    "sha256": "14c1c2a26fbd5061be85a31a170b6989ba296871895905ea6a1a048d200895ba"
+   },
+   {
+    "name": "bs_mega_53stem_organ_mvsep_config.yaml",
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_organ_mvsep_config.yaml",
+    "size": 1564,
+    "sha256": "acb480e37c4590eb47126d79a187aa4e10ab2035ff9840f4d783b118e552090b"
+   }
+  ],
+  "mega-synth": [
+   {
+    "name": "bs_mega_53stem_synth_mvsep.ckpt",
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_synth_mvsep.ckpt",
+    "size": 77616988,
+    "sha256": "04749df7e2fab770a0d26bf9aa4850c1a6cd89547fc8bfe9c9d223602c0afb82"
+   },
+   {
+    "name": "bs_mega_53stem_synth_mvsep_config.yaml",
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_synth_mvsep_config.yaml",
+    "size": 1564,
+    "sha256": "3a0489996305cedf1e44f086f9b0fe9c387c86104f972092b4c9ba5ac8e15b42"
+   }
+  ],
+  "mega-acoustic-guitar": [
+   {
+    "name": "bs_mega_53stem_acoustic-guitar_mvsep.ckpt",
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_acoustic-guitar_mvsep.ckpt",
+    "size": 77624038,
+    "sha256": "fa386b2e7b1ea4f12b9b5c557444c0dc78648ef4ee299de2759d86457e182b3e"
+   },
+   {
+    "name": "bs_mega_53stem_acoustic-guitar_mvsep_config.yaml",
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_acoustic-guitar_mvsep_config.yaml",
+    "size": 1584,
+    "sha256": "040148363929b68fd4a4e323358a245938568692ca201fc2f703b6449dc8b569"
+   }
+  ],
+  "mega-electric-guitar": [
+   {
+    "name": "bs_mega_53stem_electric-guitar_mvsep.ckpt",
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_electric-guitar_mvsep.ckpt",
+    "size": 77624038,
+    "sha256": "cd506bfce9474f91a31001967f2c4935ce4e67f643da3df20d04058da927c553"
+   },
+   {
+    "name": "bs_mega_53stem_electric-guitar_mvsep_config.yaml",
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_electric-guitar_mvsep_config.yaml",
+    "size": 1584,
+    "sha256": "e89d0646a99f08e99e56d71de22b5accee2628fd11a91928ad556fc7b8617ecb"
+   }
+  ]
+ }
+}

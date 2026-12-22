@@ -1,4 +1,4 @@
-# builds dist/split from a clean locked environment and smoke-tests the result
+# builds the engine pack in release/ and the app in dist/split, which only accepts that exact pack
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
@@ -36,18 +36,59 @@ if (-not (Test-Path (Join-Path $ffmpegDir 'ffmpeg.exe'))) {
   Remove-Item -Recurse -Force $unpacked, $archive
 }
 
-Invoke-Uv @('sync', '--locked', '--python', '3.13', '--extra', 'desktop', '--group', 'build', '--no-default-groups')
-Remove-Item -Recurse -Force (Join-Path $root 'dist\split') -ErrorAction SilentlyContinue
-Invoke-Uv @('run', '--no-sync', 'pyinstaller', 'packaging\split.spec', '--noconfirm', '--clean',
+Invoke-Uv @('sync', '--locked', '--python', '3.13', '--group', 'build', '--no-default-groups')
+$engine = Join-Path $root 'dist\split-engine'
+$app = Join-Path $root 'dist\split'
+$release = Join-Path $root 'release'
+Remove-Item -Recurse -Force $engine, $app, $release -ErrorAction SilentlyContinue
+Invoke-Uv @('run', '--no-sync', 'python', '-m', 'PyInstaller', 'packaging\engine.spec', '--noconfirm', '--clean',
   '--distpath', 'dist', '--workpath', 'build\pyinstaller')
 
-$exe = Join-Path $root 'dist\split\split.exe'
-$reportFile = Join-Path $env:TEMP 'split-self-test.json'
-Remove-Item $reportFile -ErrorAction SilentlyContinue
-$test = Start-Process -FilePath $exe -ArgumentList @('--self-test', $reportFile) -Wait -PassThru
-if ($test.ExitCode -ne 0 -or -not (Test-Path $reportFile)) { throw "self-test failed with exit code $($test.ExitCode)" }
-Write-Host "self-test: $(Get-Content -Raw $reportFile)"
+& (Join-Path $engine 'split-engine.exe') --self-test
+if ($LASTEXITCODE -ne 0) { throw "engine self-test failed with exit code $LASTEXITCODE" }
 
-$models = & (Join-Path $root 'dist\split\split-cli.exe') models
-if ($LASTEXITCODE -ne 0 -or -not ($models -match 'vocals')) { throw "split-cli models failed with exit code $LASTEXITCODE" }
-Write-Host "split-cli: listed $($models.Count) lines"
+$version = (Select-String -Path split\__init__.py -Pattern '__version__ = "(.+)"').Matches[0].Groups[1].Value
+$base = "https://github.com/zeo/split/releases/download/v$version"
+New-Item -ItemType Directory -Force $release, (Join-Path $app 'licenses') | Out-Null
+$pack = Join-Path $release "split-engine-$version-windows-x86_64.tar.gz"
+& "$env:SystemRoot\System32\tar.exe" -czf $pack -C $engine .
+if ($LASTEXITCODE -ne 0) { throw "tar failed with exit code $LASTEXITCODE" }
+
+# github takes files under 2 GiB
+$limit = 1900MB
+$buffer = [byte[]]::new(4MB)
+$reader = [IO.File]::OpenRead($pack)
+$parts = @(while ($reader.Position -lt $reader.Length) {
+  $part = '{0}.{1:d3}' -f $pack, ([int][Math]::Floor($reader.Position / $limit) + 1)
+  $end = [Math]::Min($reader.Position + $limit, $reader.Length)
+  $writer = [IO.File]::Create($part)
+  while ($reader.Position -lt $end) {
+    $read = $reader.Read($buffer, 0, [Math]::Min($buffer.Length, $end - $reader.Position))
+    $writer.Write($buffer, 0, $read)
+  }
+  $writer.Dispose()
+  $name = Split-Path $part -Leaf
+  @{
+    name = $name
+    url = "$base/$name"
+    size = (Get-Item $part).Length
+    sha256 = (Get-FileHash -Algorithm SHA256 $part).Hash.ToLowerInvariant()
+  }
+})
+$reader.Dispose()
+Remove-Item $pack
+
+$env:SPLIT_ENGINE_MANIFEST = @{
+  version = $version
+  unpacked = [long](Get-ChildItem -Recurse -File $engine | Measure-Object -Property Length -Sum).Sum
+  parts = $parts
+} | ConvertTo-Json -Depth 3 -Compress
+try {
+  cargo build --release --locked
+  if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE" }
+} finally {
+  Remove-Item Env:SPLIT_ENGINE_MANIFEST
+}
+Copy-Item target\release\split.exe $app
+Copy-Item LICENSE-MIT, LICENSE-APACHE, THIRD_PARTY_NOTICES.md (Join-Path $app 'licenses')
+Write-Host "engine $version`: $($parts.Count) part(s), app: $((Get-Item (Join-Path $app 'split.exe')).Length) bytes"
