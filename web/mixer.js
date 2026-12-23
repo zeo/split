@@ -418,12 +418,14 @@ export class Mixer {
     if (!channel || !this.playing) return 0;
     const samples = channel.scratch;
     channel.analyser.getFloatTimeDomainData(samples);
+    // each read of a typed array's length is a getter call in ceri, slower than reading a sample
+    const { length } = samples;
     let sum = 0;
-    for (let i = 0; i < samples.length; i++) {
+    for (let i = 0; i < length; i++) {
       const value = samples[i];
       sum += value * value;
     }
-    const rms = Math.sqrt(sum / samples.length);
+    const rms = Math.sqrt(sum / length);
     return Math.max(0, Math.min(1, (20 * Math.log10(rms + 1e-9) + 54) / 54));
   }
 

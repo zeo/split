@@ -392,6 +392,16 @@ mod tests {
     }
 
     #[test]
+    fn the_committed_engine_is_one_a_build_can_reuse() {
+        let engine: Manifest = serde_json::from_str(include_str!("../packaging/engine.json")).unwrap();
+        assert!(engine.size() > 0 && engine.unpacked > 0);
+        for part in &engine.parts {
+            assert!(part.url.ends_with(&format!("/v{}/{}", engine.version, part.name)));
+            assert_eq!(part.sha256.len(), 64);
+        }
+    }
+
+    #[test]
     fn an_engine_split_in_parts_unpacks_and_replaces_the_old_one() {
         let root = files::scratch("install");
         let source = root.join("source");

@@ -67,6 +67,21 @@ jobs:
         shell: pwsh
         run: ./packaging/build.ps1
 
+      # an app built with an engine nobody can download any more would never get past its first start
+      - name: Check a reused engine is still released
+        if: hashFiles('release/engine.json') == ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $engine = Get-Content -Raw packaging\engine.json | ConvertFrom-Json
+          $release = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/v$($engine.version)" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw "the engine's release v$($engine.version) is gone" }
+          foreach ($part in $engine.parts) {
+            $asset = $release.assets | Where-Object { $_.browser_download_url -eq $part.url }
+            if (-not $asset -or $asset.digest -ne "sha256:$($part.sha256)") { throw "$($part.name) is not the released engine" }
+          }
+
       - name: Package for the rot installer
         shell: pwsh
         env:

@@ -412,15 +412,11 @@ fn attempt(file: &WeightFile, target: &Path, progress: &mut dyn FnMut(u64) -> bo
         let mut body = response.into_body().into_reader();
         let (sender, chunks) = sync_channel::<io::Result<Vec<u8>>>(4);
         std::thread::spawn(move || {
+            let mut buffer = vec![0; CHUNK];
             loop {
-                let mut chunk = vec![0; CHUNK];
-                let read = body.read(&mut chunk);
+                let read = body.read(&mut buffer);
                 let last = !matches!(read, Ok(1..));
-                let message = read.map(|size| {
-                    chunk.truncate(size);
-                    chunk
-                });
-                if sender.send(message).is_err() || last {
+                if sender.send(read.map(|size| buffer[..size].to_vec())).is_err() || last {
                     return;
                 }
             }
