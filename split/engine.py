@@ -30,6 +30,9 @@ ORIGINAL = "original.flac"
 SHORTER_CHUNKS = "Ran with shorter chunks to fit in GPU memory"
 # a job writes float intermediates per model stem, so leave slack beyond the estimate
 SPARE = 256 << 20
+# the hungriest models still run on full chunks in this
+GPU_FLOOR = 2 << 30
+MODEL_MEMORY = 1 << 30
 AVERAGE_FRAMES = 1 << 16
 SPECTRAL_HOP = 1024
 SPECTRAL_FRAMES = 512 * SPECTRAL_HOP
@@ -221,6 +224,24 @@ def _free_gpu() -> None:
         torch.cuda.empty_cache()
 
 
+def _limit_gpu(floor: int | None) -> None:
+    """Keep torch inside the GPU memory Windows offers it now, but never below the floor.
+
+    Windows would otherwise page the excess into system memory, which stalls the whole PC
+    instead of raising the out of memory error that makes the chunks shorter.
+    """
+    import torch
+
+    if not torch.cuda.is_available():
+        return
+    fraction = 1.0
+    if floor is not None:
+        torch.cuda.empty_cache()
+        free, total = torch.cuda.mem_get_info()
+        fraction = min(1.0, max(floor, free + torch.cuda.memory_reserved()) / total)
+    torch.cuda.set_per_process_memory_fraction(fraction)
+
+
 def _needed_stems(step: Step, later: tuple[Step, ...], wanted: list[str]) -> set[str]:
     needed = {stem for stem, final in step.outputs.items() if final in wanted}
     needed.update(s.input for s in later)
@@ -257,6 +278,20 @@ def work_bytes(
     floats = float_second * (1 + model_stems + averaged + len(wanted))
     encoded = rate * channels * 4 * (len(wanted) + 1)
     return int(duration * (floats + encoded)) + SPARE
+
+
+def work_memory(recipe: tuple[Step, ...], duration: float, work_rate: int = media.WORK_RATE) -> int:
+    """System memory a job takes on top of the idle engine; whole-song models hold every stem twice."""
+    stems = max(
+        (
+            len(MODELS[m].stems) + 1
+            for s in recipe
+            for m in s.models
+            if MODELS[m].arch not in _STREAMING_ARCHES
+        ),
+        default=0,
+    )
+    return MODEL_MEMORY + int(duration * work_rate * 2 * 4 * stems * 2)
 
 
 def keep_residue(
@@ -519,6 +554,8 @@ class Runner:
 
             from . import compact
 
+            # these can't run on shorter chunks, so a limit would only make them fail
+            _limit_gpu(None)
             device = torch.device(self.device["kind"])
             checkpoint, config = (paths.models_dir() / f.name for f in model.files)
             if model.arch == "subroformer":
@@ -538,6 +575,7 @@ class Runner:
                 )
             network = compact.load_model(checkpoint, config, device)
             return compact.separate(network, source, out, device, report, stems=stems)
+        _limit_gpu(GPU_FLOOR)
         separator = self._load(model, out)
         _Bar.sink = report
         try:
@@ -611,6 +649,7 @@ class Runner:
             ),
             "Separating this song",
         )
+        paths.require_memory(work_memory(recipe, source.duration, work_rate), "Separating this song")
         done += 1
         emit(duration=source.duration, device=self.device["kind"])
         checkpoint()
@@ -760,6 +799,10 @@ def classify_error(exc: BaseException) -> tuple[str, str]:
     name = type(exc).__name__
     if _out_of_memory(exc):
         return "oom", "The GPU ran out of memory. Close other GPU-heavy apps or pick a lighter quality tier."
+    if isinstance(exc, paths.NoMemory):
+        return "memory", f"{exc}. Close some apps or use a shorter song, then try again."
+    if isinstance(exc, MemoryError) or "not enough memory" in str(exc):
+        return "memory", "This PC ran out of memory. Close some apps, then try again."
     if isinstance(exc, paths.NoSpace):
         return "disk", f"{exc}. Free some space or remove old jobs, then try again."
     if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:

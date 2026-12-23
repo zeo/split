@@ -15,6 +15,8 @@ use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::JobObjects::*;
 
 pub const NO_WINDOW: u32 = 0x0800_0000;
+// the encoders the engine starts inherit it
+const BELOW_NORMAL_PRIORITY: u32 = 0x4000;
 const LOG_LIMIT: u64 = 5 << 20;
 
 // the release build compiles in where its engine is and what it must hash to, so the signature on the
@@ -171,7 +173,7 @@ impl Launch {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(OpenOptions::new().create(true).append(true).open(log)?)
-            .creation_flags(NO_WINDOW);
+            .creation_flags(NO_WINDOW | BELOW_NORMAL_PRIORITY);
         Ok(command)
     }
 

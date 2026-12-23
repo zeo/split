@@ -2,6 +2,13 @@
 
 dates are release-tag dates.
 
+## [unreleased]
+
+### fixes
+- separating is gentler on a busy PC: the engine and its encoders run below normal priority, so other programs get the processor first
+- when a game or another busy program leaves little GPU memory, split keeps to what is left, or 2 GB if that is more, instead of taking up to 2.7 GB and pushing the rest into system memory
+- a song that needs more memory than is free stops with a message saying how much it needs, before any model loads
+
 ## [0.6.1] - 2026-12-22
 
 ### fixes

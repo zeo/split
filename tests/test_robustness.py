@@ -1,5 +1,8 @@
 import errno
+import sys
 import types
+
+import pytest
 
 from split import catalog, engine, media, paths
 
@@ -51,6 +54,40 @@ def test_out_of_memory_halves_the_chunk_until_the_floor():
     assert sizes == [128, 64]
     assert instance.override_model_segment_size is True
     assert engine._shrink(types.SimpleNamespace()) is False
+
+
+def test_the_gpu_limit_follows_free_memory_down_to_the_floor(monkeypatch):
+    import torch
+
+    gib = 1 << 30
+    limits = []
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda: gib)
+    monkeypatch.setattr(torch.cuda, "set_per_process_memory_fraction", limits.append)
+    for free in (15, 3, 0):
+        monkeypatch.setattr(torch.cuda, "mem_get_info", lambda free=free: (free * gib, 16 * gib))
+        engine._limit_gpu(engine.GPU_FLOOR)
+    engine._limit_gpu(None)
+    assert limits == [1.0, 4 / 16, 2 / 16, 1.0]
+
+
+def test_a_song_too_big_for_the_free_memory_is_refused(monkeypatch):
+    six = catalog.plan("band6", "best")
+    assert engine.work_memory(six, 3600) > 4 * engine.work_memory(six, 240)
+    monkeypatch.setattr(paths, "free_memory", lambda: 2 << 30)
+    paths.require_memory(1 << 30, "Separating this song")
+    with pytest.raises(paths.NoMemory) as refused:
+        paths.require_memory(engine.work_memory(six, 3600), "Separating this song")
+    kind, message = engine.classify_error(refused.value)
+    assert kind == "memory"
+    assert "only 2.1 GB is left. Close some apps" in message
+    assert engine.classify_error(MemoryError())[0] == "memory"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="reads the Windows memory counters")
+def test_free_memory_is_a_plausible_amount():
+    assert 1 << 20 < paths.free_memory() < 1 << 44
 
 
 def test_a_reused_shrunk_model_keeps_its_note(tmp_path, monkeypatch):

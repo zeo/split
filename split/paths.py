@@ -60,6 +60,10 @@ class NoSpace(OSError):
     pass
 
 
+class NoMemory(MemoryError):
+    pass
+
+
 def readable_size(size: float) -> str:
     return f"{size / 1e9:.1f} GB" if size >= 1e9 else f"{max(1, round(size / 1e6))} MB"
 
@@ -69,5 +73,28 @@ def require_space(folder: Path, needed: int, purpose: str) -> None:
     if free < needed:
         raise NoSpace(
             f"{purpose} needs about {readable_size(needed)} free on {folder.anchor or folder}, "
+            f"and only {readable_size(free)} is left"
+        )
+
+
+def free_memory() -> int | None:
+    """Physical memory Windows can hand out without paging other programs out."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+
+    # MEMORYSTATUSEX: two 32-bit fields, then seven 64-bit ones with the available memory second
+    status = (ctypes.c_uint64 * 8)()
+    ctypes.cast(status, ctypes.POINTER(ctypes.c_uint32))[0] = ctypes.sizeof(status)
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(status):
+        return None
+    return status[2]
+
+
+def require_memory(needed: int, purpose: str) -> None:
+    free = free_memory()
+    if free is not None and free < needed:
+        raise NoMemory(
+            f"{purpose} needs about {readable_size(needed)} of free memory, "
             f"and only {readable_size(free)} is left"
         )
