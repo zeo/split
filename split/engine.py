@@ -38,6 +38,7 @@ SPECTRAL_HOP = 1024
 SPECTRAL_FRAMES = 512 * SPECTRAL_HOP
 SPECTRAL_MIN_FRAMES = 30 * media.WORK_RATE  # avoid chunk setup on short clips
 _STREAMING_ARCHES = {"scformer", "subroformer"}
+_WHOLE_SONG_ARCHES = {"mdx23c", "demucs"}
 
 
 class _Bar:
@@ -167,7 +168,7 @@ def _separator_class():
         def list_supported_model_files(self):
             grouped = {"MDXC": {}, "Demucs": {}}
             for model in MODELS.values():
-                if model.arch not in ("roformer", "demucs"):
+                if model.arch not in ("roformer", "mdx23c", "demucs"):
                     continue
                 group = "Demucs" if model.arch == "demucs" else "MDXC"
                 grouped[group][model.id] = {
@@ -298,12 +299,7 @@ def work_bytes(
 def work_memory(recipe: tuple[Step, ...], duration: float, work_rate: int = media.WORK_RATE) -> int:
     """System memory a job takes on top of the idle engine; whole-song models hold every stem twice."""
     stems = max(
-        (
-            len(MODELS[m].stems) + 1
-            for s in recipe
-            for m in s.models
-            if MODELS[m].arch not in _STREAMING_ARCHES
-        ),
+        (len(MODELS[m].stems) + 1 for s in recipe for m in s.models if MODELS[m].arch in _WHOLE_SONG_ARCHES),
         default=0,
     )
     return MODEL_MEMORY + int(duration * work_rate * 2 * 4 * stems * 2)

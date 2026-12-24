@@ -73,12 +73,14 @@ def test_the_gpu_limit_follows_free_memory_down_to_the_floor(monkeypatch):
 
 
 def test_a_song_too_big_for_the_free_memory_is_refused(monkeypatch):
+    kit = catalog.plan("drums", "best")
+    assert engine.work_memory(kit, 3600) > 4 * engine.work_memory(kit, 240)
     six = catalog.plan("band6", "best")
-    assert engine.work_memory(six, 3600) > 4 * engine.work_memory(six, 240)
+    assert engine.work_memory(six, 3600) == engine.MODEL_MEMORY
     monkeypatch.setattr(paths, "free_memory", lambda: 2 << 30)
     paths.require_memory(1 << 30, "Separating this song")
     with pytest.raises(paths.NoMemory) as refused:
-        paths.require_memory(engine.work_memory(six, 3600), "Separating this song")
+        paths.require_memory(engine.work_memory(kit, 3600), "Separating this song")
     kind, message = engine.classify_error(refused.value)
     assert kind == "memory"
     assert "only 2.1 GB is left. Close some apps" in message

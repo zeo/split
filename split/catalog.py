@@ -578,7 +578,7 @@ _MODELS = [
         "drumsep-5",
         "DrumSep 5-stem",
         "aufr33 and jarredou",
-        "roformer",
+        "mdx23c",
         _files(
             "mdx23c_drumsep_5stem_aufr33_jarredou.ckpt", "mdx23c_drumsep_5stem_aufr33_jarredou_config.yaml"
         ),
