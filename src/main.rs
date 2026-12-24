@@ -86,7 +86,6 @@ fn main() -> Result<(), String> {
         .identifier("split")
         .name("split")
         .version(env!("CARGO_PKG_VERSION"))
-        .icon(include_bytes!("../assets/icon-1024.png"))
         .assets(ceri::embedded_assets!())
         .devtools(cfg!(debug_assertions))
         .window(WindowConfig {

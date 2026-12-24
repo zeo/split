@@ -29,6 +29,16 @@ def key(source: Image.Image) -> Image.Image:
     return keyed.crop(keyed.getchannel("A").point(lambda a: 255 if a > 8 else 0).getbbox())
 
 
+def shrink(icon: Image.Image) -> Image.Image:
+    """Average each block of 4 by 4 pixels, weighted by how solid they are."""
+    side = icon.width // 4
+    blocks = np.asarray(icon, dtype=np.uint32).reshape(side, 4, side, 4, 4)
+    alpha = blocks[..., 3:]
+    weight = alpha.sum(axis=(1, 3))
+    color = (blocks[..., :3] * alpha).sum(axis=(1, 3)) // np.maximum(weight, 1)
+    return Image.fromarray(np.dstack([color, weight // 16]).astype(np.uint8))
+
+
 def main() -> None:
     master = key(Image.open(sys.argv[1])) if len(sys.argv) > 1 else Image.open(HERE / "icon-1024.png")
     side = max(master.size)
@@ -37,8 +47,8 @@ def main() -> None:
     icon = square.resize((SIZE, SIZE), Image.LANCZOS)
     icon.save(HERE / "icon-1024.png")
     icon.save(HERE / "icon.ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
-    # a browser tab draws the favicon at 16 or 32 css pixels; 64 covers 2x screens
-    icon.resize((64, 64), Image.LANCZOS).save(HERE.parent / "web" / "favicon.png", optimize=True)
+    # the window takes its icon from the page's favicon and draws it at 64 pixels
+    shrink(shrink(icon)).save(HERE.parent / "web" / "favicon.png", optimize=True)
 
 
 if __name__ == "__main__":
