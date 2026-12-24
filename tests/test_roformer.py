@@ -1,0 +1,171 @@
+"""Compare the streamed RoFormers with audio-separator's whole-track pass."""
+
+import logging
+import math
+
+import numpy as np
+import pytest
+import soundfile as sf
+import torch
+from audio_separator.separator.architectures.mdxc_separator import MDXCSeparator
+from audio_separator.separator.exceptions import InvalidAudioDataError
+from ml_collections import ConfigDict
+
+from split import engine
+
+HOP, FRAMES = 8, 6
+WIDTH = HOP * (FRAMES - 1)
+# ten seconds of audio is where audio-separator stops overriding the chunk length
+RATE = 10
+
+
+class MockModel(torch.nn.Module):
+    def __init__(self, stems):
+        super().__init__()
+        self.scale = torch.nn.Parameter(torch.arange(2.0, 2.0 + stems))
+        self.widths = []
+
+    def forward(self, audio):
+        size = audio.shape[-1]
+        self.widths.append(size)
+        # like the inverse transform, drop what does not fill a hop
+        tone = (audio + torch.linspace(-1, 1, size))[..., : size - size % HOP or size]
+        stems = torch.stack([tone / scale for scale in self.scale], dim=1)
+        return stems[:, 0] if len(self.scale) == 1 else stems
+
+
+def separator(out, instruments, target=None, residual="", overlap=2):
+    instance = MDXCSeparator.__new__(MDXCSeparator)
+    names = [target, *(name for name in instruments if name != target)] if target else instruments
+    options = {
+        "is_roformer": True,
+        "logger": logging.getLogger("test"),
+        "model_run": MockModel(1 if target else len(instruments)).eval(),
+        "model_data_cfgdict": ConfigDict(
+            {
+                "model": {"stft_hop_length": HOP},
+                "inference": {"dim_t": FRAMES},
+                "training": {"instruments": instruments, "target_instrument": target},
+            }
+        ),
+        "is_primary_stem_main_target": bool(target),
+        "primary_stem_name": names[0],
+        "secondary_stem_name": names[1],
+        "process_all_stems": True,
+        "output_single_stem": None,
+        "override_model_segment_size": False,
+        "segment_size": 4,
+        "overlap": overlap,
+        "pitch_shift": 0,
+        "residual": residual,
+        "torch_device": torch.device("cpu"),
+        "normalization_threshold": math.inf,
+        "amplification_threshold": 0.0,
+        "sample_rate": RATE,
+        "use_soundfile": True,
+        "output_format": "WAV",
+        "output_dir": str(out),
+        "model_name": "tiny",
+    }
+    for name, value in options.items():
+        setattr(instance, name, value)
+    out.mkdir()
+    return instance
+
+
+def whole_song(instance, source):
+    demix = instance.demix
+
+    def complement(mix, **options):
+        stems = demix(mix=mix, **options)
+        name = next(name for name in stems if name.lower() == instance.residual)
+        stems[name] = mix - sum(wave for key, wave in stems.items() if key != name)
+        return stems
+
+    if instance.residual:
+        instance.demix = complement
+    return MDXCSeparator.separate(instance, str(source))
+
+
+@pytest.fixture
+def streamed(monkeypatch):
+    whole = MDXCSeparator.separate
+
+    def run(instance, source):
+        with monkeypatch.context() as patch:
+            patch.setattr(MDXCSeparator, "separate", whole)
+            engine._stream_roformers()
+            return MDXCSeparator.separate(instance, str(source))
+
+    return run
+
+
+def write_song(path, frames):
+    samples = np.random.default_rng(frames).uniform(-1, 1, (frames, 2)).astype(np.float32)
+    sf.write(path, samples, RATE, subtype="FLOAT")
+    return path
+
+
+@pytest.mark.parametrize("overlap", [1, 2, 4])
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"instruments": ["Vocals", "Instrumental"], "residual": "instrumental"},
+        {"instruments": ["crowd", "other"], "target": "other"},
+        {"instruments": ["vocals", "drums", "bass"]},
+    ],
+)
+@pytest.mark.parametrize("frames", [1, 23, 24, 25, 99, 100, 119, 120, 121, 333])
+def test_streaming_writes_the_whole_song_samples(tmp_path, streamed, frames, options, overlap):
+    source = write_song(tmp_path / "mix.wav", frames)
+    plain = separator(tmp_path / "plain", overlap=overlap, **options)
+    bounded = separator(tmp_path / "bounded", overlap=overlap, **options)
+    names = whole_song(plain, source)
+    assert sorted(streamed(bounded, source)) == sorted(names)
+    assert bounded.model_run.widths == plain.model_run.widths
+    assert max(bounded.model_run.widths) <= WIDTH
+    for name in names:
+        expected, actual = tmp_path / "plain" / name, tmp_path / "bounded" / name
+        assert str(sf.info(actual)).replace("bounded", "plain") == str(sf.info(expected))
+        assert (
+            sf.read(actual, dtype="float32")[0].tobytes() == sf.read(expected, dtype="float32")[0].tobytes()
+        )
+
+
+def test_streaming_reports_each_chunk_and_can_be_stopped(tmp_path, streamed, monkeypatch):
+    source = write_song(tmp_path / "mix.wav", 200)
+    seen = []
+    monkeypatch.setattr(engine._Bar, "sink", seen.append)
+    streamed(separator(tmp_path / "all", ["vocals", "other"]), source)
+    assert seen == sorted(set(seen)) and seen[-1] == 1
+
+    def stop(fraction):
+        raise engine.WorkerStopped
+
+    monkeypatch.setattr(engine._Bar, "sink", stop)
+    stopped = separator(tmp_path / "stopped", ["vocals", "other"])
+    with pytest.raises(engine.WorkerStopped):
+        streamed(stopped, source)
+    assert len(stopped.model_run.widths) == 1
+
+
+@pytest.mark.parametrize("place", ["mix", "prediction"])
+def test_streaming_refuses_samples_that_are_not_finite(tmp_path, streamed, place):
+    source = write_song(tmp_path / "mix.wav", 200)
+    instance = separator(tmp_path / "out", ["vocals", "other"])
+    if place == "mix":
+        samples, _ = sf.read(source, dtype="float32")
+        samples[150] = np.nan
+        sf.write(source, samples, RATE, subtype="FLOAT")
+    else:
+        torch.nn.init.zeros_(instance.model_run.scale)
+    with pytest.raises(InvalidAudioDataError, match="finite"):
+        streamed(instance, source)
+
+
+def test_other_mdxc_models_keep_the_whole_song_pass(monkeypatch):
+    monkeypatch.setattr(MDXCSeparator, "separate", lambda self, path, names: (path, names))
+    engine._stream_roformers()
+    instance = MDXCSeparator.__new__(MDXCSeparator)
+    instance.is_roformer = False
+    assert instance.separate("drums.wav") == ("drums.wav", None)

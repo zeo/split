@@ -134,6 +134,21 @@ def _speed_up_roformers() -> None:
     attend.Attend.__init__ = init
 
 
+def _stream_roformers() -> None:
+    from audio_separator.separator.architectures.mdxc_separator import MDXCSeparator
+
+    from . import roformer
+
+    whole_song = MDXCSeparator.separate
+
+    def separate(self, path, names=None):
+        if self.is_roformer:
+            return roformer.separate(self, Path(path), _Bar)
+        return whole_song(self, path, names)
+
+    MDXCSeparator.separate = separate
+
+
 def _separator_class():
     from audio_separator.separator import Separator
 
@@ -487,6 +502,7 @@ class Runner:
         self.device = describe_device()
         _silence_progress_bars()
         _speed_up_roformers()
+        _stream_roformers()
         self.separator = None
         self.notes: list[str] = []
 
@@ -527,16 +543,7 @@ class Runner:
         instance.normalization_threshold = math.inf
         if model.overlap:
             instance.overlap = model.overlap
-        if model.residual:
-            demix = instance.demix
-
-            def complement(mix, **options):
-                stems = demix(mix=mix, **options)
-                name = next(name for name in stems if name.lower() == model.residual)
-                stems[name] = mix - sum(wave for key, wave in stems.items() if key != name)
-                return stems
-
-            instance.demix = complement
+        instance.residual = model.residual
         return separator
 
     def _run_model(

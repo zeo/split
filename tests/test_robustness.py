@@ -106,27 +106,20 @@ def test_a_reused_shrunk_model_keeps_its_note(tmp_path, monkeypatch):
 
 
 def test_load_applies_the_catalog_overlap_and_residual(tmp_path, monkeypatch):
-    import numpy as np
-
     class Separator:
         def __init__(self, **options):
             pass
 
         def load_model(self, name):
-            waves = {"Vocals": np.full((2, 4), 0.25), "Instrumental": np.zeros((2, 4))}
-            self.model_instance = types.SimpleNamespace(overlap=4, demix=lambda mix, **options: dict(waves))
+            self.model_instance = types.SimpleNamespace(overlap=4)
 
     monkeypatch.setattr(engine, "_separator_class", lambda: Separator)
     runner = engine.Runner.__new__(engine.Runner)
     runner.device, runner.separator = {"kind": "cpu"}, None
-    mix = np.ones((2, 4))
-    stems = runner._load(catalog.MODELS["deux"], tmp_path).model_instance.demix(
-        mix=mix, override_model_segment_size=False
-    )
-    assert np.array_equal(stems["Vocals"] + stems["Instrumental"], mix)
-    assert runner._load(catalog.MODELS["deux"], tmp_path).model_instance.overlap == 4
+    deux = runner._load(catalog.MODELS["deux"], tmp_path).model_instance
+    assert (deux.overlap, deux.residual) == (4, "instrumental")
     ft1 = runner._load(catalog.MODELS["anvuew-ft1"], tmp_path).model_instance
-    assert ft1.overlap == 2 and not ft1.demix(mix=mix)["Instrumental"].any()
+    assert (ft1.overlap, ft1.residual) == (2, "")
 
 
 def test_every_phase_change_is_sent(monkeypatch):
