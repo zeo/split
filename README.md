@@ -2,7 +2,7 @@
   <img src="docs/banner.png" alt="split" width="360">
 </p>
 
-split pulls a song apart into stems on your own GPU: vocals, karaoke, four or six band stems, a drum kit, a single instrument, and cleanup for reverb, noise and crowds. It runs the best separation models you can download, so nothing is uploaded and there is no queue.
+split pulls a song apart into stems on your own GPU: vocals, karaoke, four or six band stems, a drum kit, a single instrument, and cleanup for reverb, noise and crowds. It runs downloadable separation models locally, so nothing is uploaded.
 
 ![A six-stem session in split](docs/screenshot.png)
 
