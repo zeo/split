@@ -15,7 +15,7 @@ import traceback
 import types
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -148,6 +148,37 @@ def _stream_roformers() -> None:
         return whole_song(self, path, names)
 
     MDXCSeparator.separate = separate
+
+
+@contextmanager
+def _adopted_weights():
+    """Let a new network keep the tensors read from its checkpoint.
+
+    torch fills a new network with random weights, and loading copies the checkpoint over them.
+    audio-separator loads strictly, so a weight missing from the file still fails the load.
+    """
+    from torch import nn
+
+    layers = (nn.Linear, nn.modules.conv._ConvNd)
+    resets = [layer.reset_parameters for layer in layers]
+    load = nn.Module.load_state_dict
+
+    def adopt(network, weights, strict=True, assign=False):
+        for name, own in network.state_dict().items():
+            if name in weights:
+                # the type and layout a copy into the network would have
+                weights[name] = weights[name].to(own.dtype).contiguous()
+        return load(network, weights, strict=strict, assign=True)
+
+    nn.Module.load_state_dict = adopt
+    for layer in layers:
+        layer.reset_parameters = lambda self: None
+    try:
+        yield
+    finally:
+        nn.Module.load_state_dict = load
+        for layer, reset in zip(layers, resets, strict=True):
+            layer.reset_parameters = reset
 
 
 def _separator_class():
@@ -530,7 +561,12 @@ class Runner:
                 },
             )
         separator = self.separator
-        separator.load_model(model.load_name)
+        if separator.model_filename != model.load_name:
+            # free the last network first, or both take memory while the next one loads
+            separator.model_instance = None
+            _free_gpu()
+        with _adopted_weights():
+            separator.load_model(model.load_name)
         separator.output_dir = str(output_dir)
         instance = separator.model_instance
         instance.output_dir = str(output_dir)

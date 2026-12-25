@@ -109,10 +109,14 @@ def test_a_reused_shrunk_model_keeps_its_note(tmp_path, monkeypatch):
 
 def test_load_applies_the_catalog_overlap_and_residual(tmp_path, monkeypatch):
     class Separator:
+        model_filename = model_instance = None
+
         def __init__(self, **options):
             pass
 
         def load_model(self, name):
+            assert self.model_instance is None
+            self.model_filename = name
             self.model_instance = types.SimpleNamespace(overlap=4)
 
     monkeypatch.setattr(engine, "_separator_class", lambda: Separator)
@@ -122,6 +126,31 @@ def test_load_applies_the_catalog_overlap_and_residual(tmp_path, monkeypatch):
     assert (deux.overlap, deux.residual) == (4, "instrumental")
     ft1 = runner._load(catalog.MODELS["anvuew-ft1"], tmp_path).model_instance
     assert (ft1.overlap, ft1.residual) == (2, "")
+
+
+def test_a_network_adopts_the_weights_a_copy_would_give_it():
+    import torch
+    from torch import nn
+
+    def network():
+        return nn.Sequential(nn.Linear(4, 3), nn.Conv1d(3, 2, 2), nn.LayerNorm(2))
+
+    weights = network().state_dict()
+    weights["0.weight"] = weights["0.weight"].half().T.contiguous().T
+    copied = network()
+    copied.load_state_dict(weights)
+    reset, seed = nn.Linear.reset_parameters, torch.get_rng_state()
+    with engine._adopted_weights():
+        adopted = network()
+        with pytest.raises(RuntimeError, match="Missing key"):
+            adopted.load_state_dict({})
+        adopted.load_state_dict(weights)
+    assert torch.equal(torch.get_rng_state(), seed)
+    assert nn.Linear.reset_parameters is reset
+    assert adopted[1].weight.data_ptr() == weights["1.weight"].data_ptr()
+    for own, other in zip(adopted.parameters(), copied.parameters(), strict=True):
+        assert (own.dtype, own.stride(), own.requires_grad) == (other.dtype, other.stride(), True)
+        assert torch.equal(own, other)
 
 
 def test_every_phase_change_is_sent(monkeypatch):
