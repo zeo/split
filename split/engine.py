@@ -109,6 +109,21 @@ def _rotate_fast(rotary_embed, tensor):
     return torch.stack((even * cos - odd * sin, odd * cos + even * sin), dim=-1).flatten(-2)
 
 
+def _rotate_on_cpu(rotary_embed, tensor):
+    """Rotary embedding to the same bits as audio-separator's, in two products and one spare copy."""
+    import torch
+    from audio_separator.separator.uvr_lib_v5.roformer import rotary
+
+    angles = rotary._float32_frequencies(rotary_embed, seq_len=tensor.shape[-2], device=tensor.device)
+    sin = angles.sin()[..., ::2]
+    # a single product with cos + i sin fuses its rounding wherever threads split a row, which changes
+    # the last bit; with a zero real part both ways of rounding agree
+    turn = torch.complex(torch.zeros_like(sin), sin)
+    pairs = torch.view_as_complex(tensor.unflatten(-1, (-1, 2)))
+    rotated = torch.mul(tensor, angles.cos(), out=torch.empty(tensor.shape))
+    return rotated.add_(torch.view_as_real(pairs * turn).flatten(-2))
+
+
 def _speed_up_roformers() -> None:
     import torch
     from audio_separator.separator.uvr_lib_v5.roformer import attend, bs_roformer, mel_band_roformer
@@ -117,9 +132,12 @@ def _speed_up_roformers() -> None:
 
     def rotate(rotary_embed, tensor):
         full_width = rotary_embed.freqs.shape[-1] * 2 == tensor.shape[-1]
-        if tensor.device.type != "cuda" or not full_width or rotary_embed.learned_freq:
-            return plain(rotary_embed, tensor)
-        return _rotate_fast(rotary_embed, tensor)
+        if full_width and not rotary_embed.learned_freq:
+            if tensor.device.type == "cuda":
+                return _rotate_fast(rotary_embed, tensor)
+            if tensor.device.type == "cpu" and tensor.dtype == torch.float32:
+                return _rotate_on_cpu(rotary_embed, tensor)
+        return plain(rotary_embed, tensor)
 
     bs_roformer._rotate_queries_or_keys = rotate
     mel_band_roformer._rotate_queries_or_keys = rotate

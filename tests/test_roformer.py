@@ -9,7 +9,9 @@ import soundfile as sf
 import torch
 from audio_separator.separator.architectures.mdxc_separator import MDXCSeparator
 from audio_separator.separator.exceptions import InvalidAudioDataError
+from audio_separator.separator.uvr_lib_v5.roformer import attend, bs_roformer, mel_band_roformer, rotary
 from ml_collections import ConfigDict
+from rotary_embedding_torch import RotaryEmbedding
 
 from split import engine
 
@@ -169,3 +171,51 @@ def test_other_mdxc_models_keep_the_whole_song_pass(monkeypatch):
     instance = MDXCSeparator.__new__(MDXCSeparator)
     instance.is_roformer = False
     assert instance.separate("drums.wav") == ("drums.wav", None)
+
+
+@pytest.fixture
+def threads():
+    before = torch.get_num_threads()
+    yield torch.set_num_threads
+    torch.set_num_threads(before)
+
+
+@torch.no_grad()
+@pytest.mark.parametrize("count", [1, 3])
+@pytest.mark.parametrize(("batch", "length"), [(62, 331), (331, 62)])
+def test_rotary_on_the_cpu_is_exact_however_threads_split_it(threads, count, batch, length):
+    threads(count)
+    mixed = torch.randn(batch, length, 3 * 8 * 64, generator=torch.Generator().manual_seed(1))
+    query = mixed.unflatten(-1, (3, 8, 64)).permute(2, 0, 3, 1, 4)[1]
+    embed = RotaryEmbedding(dim=64)
+    expected = rotary.rotate_queries_or_keys(embed, query)
+    actual = engine._rotate_on_cpu(embed, query)
+    assert torch.equal(actual, expected)
+    assert actual.stride() == expected.stride()
+
+
+@torch.no_grad()
+@pytest.mark.parametrize(
+    ("network", "bands"),
+    [
+        (bs_roformer.BSRoformer, {"freqs_per_bands": (1, 8, 24)}),
+        (mel_band_roformer.MelBandRoformer, {"num_bands": 4}),
+    ],
+)
+def test_roformers_on_the_cpu_separate_the_same_samples(monkeypatch, threads, network, bands):
+    threads(1)
+    # put back what the engine replaces for the whole process
+    monkeypatch.setattr(attend.Attend, "__init__", attend.Attend.__init__)
+    for patched in (bs_roformer, mel_band_roformer):
+        monkeypatch.setattr(patched, "_rotate_queries_or_keys", rotary.rotate_queries_or_keys)
+    torch.manual_seed(1)
+    shape = {"stft_n_fft": 64, "stft_hop_length": 16, "stft_win_length": 64, "stereo": True}
+    model = network(dim=16, depth=1, dim_head=16, heads=2, **shape, **bands).eval()
+    audio = torch.randn(1, 2, 1600)
+    expected = model(audio)
+
+    # nothing may fall back to the version the engine replaces
+    for patched in (bs_roformer, mel_band_roformer):
+        monkeypatch.setattr(patched, "_rotate_queries_or_keys", None)
+    engine._speed_up_roformers()
+    assert torch.equal(model(audio), expected)
