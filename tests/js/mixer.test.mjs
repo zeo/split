@@ -180,6 +180,20 @@ test("a stem the server cannot serve fails the load with its status", async () =
   await assert.rejects(mixer.load([{ stem: "vocals", url: "missing" }], 30), /vocals track answered 404/);
 });
 
+test("the speakers open at a common song rate and keep the device's for any other", async (t) => {
+  const opened = [];
+  t.mock.property(globalThis, "AudioContext", class extends FakeContext {
+    constructor({ sampleRate }) {
+      super();
+      opened.push(sampleRate);
+    }
+    async close() {}
+  });
+  const player = new Mixer();
+  for (const rate of [44100, 48000, 96000, null]) await player.load([{ stem: "vocals", url: "vocals" }], 30, null, rate);
+  assert.deepEqual(opened, [44100, 48000, undefined, undefined]);
+});
+
 test("mixdown levels follow the faders and solo, but not the a/b switch", () => {
   mixer.referenceStem = "original";
   mixer.set("vocals", { db: -6 });

@@ -5,7 +5,8 @@ use crate::updates::Updates;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -166,6 +167,7 @@ impl Api {
                 queue.delete(id)?;
                 Value::Null
             }
+            ("GET", ["rate"]) => json!(self.rate(&job)),
             ("GET", ["log"]) => {
                 let log =
                     fs::read(queue.folder(id).join("error.log")).map_err(|_| "This job left no error log")?;
@@ -221,6 +223,17 @@ impl Api {
             .map(|file| self.queue.folder(&job.id).join(file))
             .filter(|path| job.status == Status::Done && path.is_file())
             .ok_or_else(|| "That stem is not ready".into())
+    }
+
+    // the song's own sample rate, from the header of the copy kept to compare the stems with
+    fn rate(&self, job: &Record) -> Option<u32> {
+        let mut head = [0; 21];
+        File::open(self.queue.folder(&job.id).join(job.original.as_ref()?))
+            .and_then(|mut original| original.read_exact(&mut head))
+            .ok()?;
+        // the top 20 of these 24 bits
+        head.starts_with(b"fLaC")
+            .then(|| u32::from_be_bytes([0, head[18], head[19], head[20]]) >> 4)
     }
 
     // the lossless copy kept beside an mp3, so mixing or splitting it again does not add up its losses
@@ -474,6 +487,7 @@ mod tests {
             "id": "abc", "name": "Song", "task": "vocals", "tier": "ultra", "format": "mp3",
             "created": 4e9,
             "status": "done", "stems": ["vocals"], "outputs": {"vocals": "vocals.mp3"},
+            "original": "original.flac",
         });
         fs::write(folder.join("job.json"), record.to_string()).unwrap();
         let api = Api {
@@ -481,6 +495,12 @@ mod tests {
             updates: Arc::default(),
             quit: Box::new(|| ()),
         };
+        let rate = || call(&api, "GET", "/api/jobs/abc/rate", Value::Null).unwrap();
+        assert_eq!(rate(), Value::Null);
+        // the start of a file ffmpeg made of a 44.1 kHz stereo song
+        let head = b"fLaC\0\0\0\x22\x10\0\x10\0\0\0\0\0\0\0\x0a\xc4\x43\x70";
+        fs::write(folder.join("original.flac"), head).unwrap();
+        assert_eq!(rate(), 44100);
         let saved = root.join("saved.mp3");
         call(&api, "POST", "/api/jobs/abc/stems/vocals", json!({"path": saved})).unwrap();
         assert_eq!(fs::read_to_string(saved).unwrap(), "lossy");

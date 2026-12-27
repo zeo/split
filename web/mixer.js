@@ -6,6 +6,9 @@ const BUFFER_LIMIT_STEM_MINUTES = 60;
 const BUFFER_LIMIT_FRAMES = 32 * 1024 * 1024;
 const HIGHEST_FILE_RATE = 192000;
 const DRIFT_TOLERANCE = 0.035;
+// ceri resamples every track it decodes to the rate its speakers opened at; opened at the song's
+// own rate, windows converts the one finished mix instead. rarer rates keep the device's
+const SPEAKER_RATES = [44100, 48000];
 
 const toGain = (db) => (db <= -60 ? 0 : 10 ** (db / 20));
 const MIN_LOOP = 0.25;
@@ -104,19 +107,20 @@ export class Mixer {
     else this.warmStart();
   }
 
-  ensureContext() {
+  ensureContext(rate) {
     if (!this.context) {
-      this.context = new AudioContext({ latencyHint: "interactive" });
+      const sampleRate = SPEAKER_RATES.includes(rate) ? rate : undefined;
+      this.context = new AudioContext({ latencyHint: "interactive", sampleRate });
       this.master = this.context.createGain();
       this.master.connect(this.context.destination);
     }
     return this.context;
   }
 
-  async load(stems, duration, onReady) {
+  async load(stems, duration, onReady, rate) {
     this.dispose();
     const generation = ++this.generation;
-    const context = this.ensureContext();
+    const context = this.ensureContext(rate);
     this.duration = duration;
     const tooMuch = (duration / 60) * stems.length > BUFFER_LIMIT_STEM_MINUTES;
     const tooLong = duration * context.sampleRate > BUFFER_LIMIT_FRAMES;

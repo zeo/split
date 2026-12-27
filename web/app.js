@@ -778,6 +778,9 @@ async function openSession(job) {
   $("mix-note").classList.add("hidden");
   const tracks = stems.map((stem) => ({ stem, url: jobFile(job, job.outputs[stem]) }));
   if (job.original) tracks.unshift({ stem: ORIGINAL, url: jobFile(job, job.original) });
+  // a job without a readable original plays at the device's rate
+  const rate = await api.get(`/api/jobs/${job.id}/rate`).catch(() => null);
+  if (state.session !== session) return;
   const template = $("lane-template");
   const stack = $("lane-stack");
   for (const { stem } of tracks) {
@@ -822,7 +825,7 @@ async function openSession(job) {
   renderRuler();
   renderTransport();
   // channels exist as soon as load starts, so mixer state can be set while the audio decodes
-  const loading = mixer.load(tracks, job.duration);
+  const loading = mixer.load(tracks, job.duration, null, rate);
   mixer.referenceStem = job.original ? ORIGINAL : null;
   // the original starts muted; A/B or unmuting brings it in
   if (job.original) session.lanes[0].mute();
