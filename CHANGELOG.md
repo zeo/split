@@ -2,6 +2,13 @@
 
 dates are release-tag dates.
 
+## [0.6.4] - 2026-12-27
+
+### fixes
+- setup installs over split while it is still open: when Windows holds on to a file for a few seconds after it closes, setup tries again for up to 10 seconds instead of failing
+- setup no longer downloads WebView2, which split does not use
+- the engine is the one from 0.6.3, so coming from that version downloads nothing more
+
 ## [0.6.3] - 2026-12-27
 
 ### fixes
