@@ -1,19 +1,19 @@
 {
-  "version": "0.6.2",
-  "source": "1af4ba53237c7f10a1bcd94569491314554a107fd2f6cb2839c49b6f0489c255",
-  "unpacked": 3255677241,
+  "version": "0.6.3",
+  "source": "9ae4a75289d39899f000432e8f1f5c53950fffa51fc16612ebe123687f766ebf",
+  "unpacked": 3255682485,
   "parts": [
     {
-      "name": "split-engine-0.6.2-windows-x86_64.tar.gz.001",
-      "url": "https://github.com/zeo/split/releases/download/v0.6.2/split-engine-0.6.2-windows-x86_64.tar.gz.001",
+      "name": "split-engine-0.6.3-windows-x86_64.tar.gz.001",
+      "url": "https://github.com/zeo/split/releases/download/v0.6.3/split-engine-0.6.3-windows-x86_64.tar.gz.001",
       "size": 1992294400,
-      "sha256": "72ab7af153ffd0462e18d03e2c0af2572988c02e43891c8a1343bb77439d80fa"
+      "sha256": "348681493ebfc89911094ccb1fd02639f1b56c1466ffdec97fd447a92263d18d"
     },
     {
-      "name": "split-engine-0.6.2-windows-x86_64.tar.gz.002",
-      "url": "https://github.com/zeo/split/releases/download/v0.6.2/split-engine-0.6.2-windows-x86_64.tar.gz.002",
-      "size": 109722697,
-      "sha256": "b61e2b7b3531ded4a86b8ca7d60c0d9c5e96a9dbd0e16282db80729addd3cf5f"
+      "name": "split-engine-0.6.3-windows-x86_64.tar.gz.002",
+      "url": "https://github.com/zeo/split/releases/download/v0.6.3/split-engine-0.6.3-windows-x86_64.tar.gz.002",
+      "size": 109713009,
+      "sha256": "c53245a40f66a775d6d8a69811ec25f8ab42a103c0d38c73c1e9661daa8fedb9"
     }
   ]
 }
