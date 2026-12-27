@@ -2,6 +2,15 @@
 
 dates are release-tag dates.
 
+## [0.6.3] - 2026-12-27
+
+### fixes
+- most models now separate a song one chunk at a time, so memory no longer grows with the length of the song, and long songs that were refused for lack of memory run. Demucs and DrumSep still hold the whole song
+- loading a model holds one network in memory instead of up to three, which matters for recipes with several models
+- separating without an NVIDIA GPU takes less processor time
+- split starts without unpacking a 1024 pixel icon first
+- the engine changed, so this update downloads its 2 GB once more
+
 ## [0.6.2] - 2026-12-23
 
 ### fixes
