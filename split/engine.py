@@ -36,6 +36,9 @@ SPARE = 256 << 20
 GPU_FLOOR = 2 << 30
 MODEL_MEMORY = 1 << 30
 AVERAGE_FRAMES = 1 << 16
+PIECE_ROWS = 3072
+# whole steps of the matrix and vector kernels, so a piece rounds like the rows it was cut from
+KERNEL_ROWS = 12
 SPECTRAL_HOP = 1024
 SPECTRAL_FRAMES = 512 * SPECTRAL_HOP
 SPECTRAL_MIN_FRAMES = 30 * media.WORK_RATE  # avoid chunk setup on short clips
@@ -181,6 +184,30 @@ def _speed_up_roformers() -> None:
             self.cuda_config = attend.FlashAttentionConfig(True, True, True)
 
     attend.Attend.__init__ = init
+
+
+def _run_in_pieces(network) -> None:
+    """Take a RoFormer's bands or frames through each block a few at a time.
+
+    They don't depend on each other, and what a block works on then fits the CPU's cache.
+    """
+    import torch
+
+    def in_pieces(forward):
+        def run(x):
+            length = x.shape[1]
+            step = KERNEL_ROWS // math.gcd(KERNEL_ROWS, length)
+            step *= max(1, round(PIECE_ROWS / (step * length)))
+            whole = torch.empty_like(x)
+            for piece, done in zip(x.split(step), whole.split(step), strict=True):
+                done.copy_(forward(piece))
+            return whole
+
+        return run
+
+    for block in network.modules():
+        if type(block).__name__ == "Transformer" and "forward" not in vars(block):
+            block.forward = in_pieces(block.forward)
 
 
 def _stream_roformers() -> None:
@@ -624,6 +651,8 @@ class Runner:
         if model.overlap:
             instance.overlap = model.overlap
         instance.residual = model.residual
+        if self.device["kind"] == "cpu" and model.arch == "roformer":
+            _run_in_pieces(instance.model_run)
         return separator
 
     def _run_model(

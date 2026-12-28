@@ -108,6 +108,8 @@ def test_a_reused_shrunk_model_keeps_its_note(tmp_path, monkeypatch):
 
 
 def test_load_applies_the_catalog_overlap_and_residual(tmp_path, monkeypatch):
+    import torch
+
     class Separator:
         model_filename = model_instance = None
 
@@ -117,7 +119,7 @@ def test_load_applies_the_catalog_overlap_and_residual(tmp_path, monkeypatch):
         def load_model(self, name):
             assert self.model_instance is None
             self.model_filename = name
-            self.model_instance = types.SimpleNamespace(overlap=4)
+            self.model_instance = types.SimpleNamespace(overlap=4, model_run=torch.nn.Identity())
 
     monkeypatch.setattr(engine, "_separator_class", lambda: Separator)
     runner = engine.Runner.__new__(engine.Runner)

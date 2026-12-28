@@ -264,6 +264,28 @@ def test_roformers_on_the_cpu_separate_the_same_samples(monkeypatch, threads, mo
     assert torch.equal(build(importlib.import_module(module.__name__))(audio), expected)
 
 
+@torch.no_grad()
+@pytest.mark.parametrize("frames", [331, 801])
+def test_pieces_of_a_block_give_the_same_samples(threads, monkeypatch, frames):
+    threads(1)
+    monkeypatch.setattr(engine, "PIECE_ROWS", 500)
+    shape = {"stft_n_fft": 64, "stft_hop_length": 16, "stft_win_length": 64, "freqs_per_bands": (1, 8, 24)}
+    torch.manual_seed(1)
+    blocks = {"depth": 1, "time_transformer_depth": 1, "freq_transformer_depth": 1}
+    network = bs_roformer.BSRoformer(dim=32, dim_head=16, heads=8, stereo=True, **blocks, **shape).eval()
+    audio = torch.randn(1, 2, 16 * (frames - 1))
+    expected = network(audio)
+    rows = []
+    for block in network.modules():
+        if isinstance(block, bs_roformer.FeedForward):
+            block.register_forward_hook(lambda _, inputs, out: rows.append(inputs[0].shape[:2].numel()))
+    engine._run_in_pieces(network)
+    engine._run_in_pieces(network)
+    assert torch.equal(network(audio), expected)
+    assert sum(rows) == 2 * 3 * frames
+    assert len(rows) > 2
+
+
 @pytest.mark.parametrize("width", [2, 7, 409600, 749259])
 def test_the_chunk_window_is_scipys(width):
     expected = torch.tensor(signal.windows.hamming(width), dtype=torch.float32)
