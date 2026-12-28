@@ -65,6 +65,7 @@ def separator(out, instruments, target=None, residual="", overlap=2):
         "overlap": overlap,
         "pitch_shift": 0,
         "residual": residual,
+        "unwanted": set(),
         "torch_device": torch.device("cpu"),
         "normalization_threshold": math.inf,
         "amplification_threshold": 0.0,
@@ -137,6 +138,42 @@ def test_streaming_writes_the_whole_song_samples(tmp_path, streamed, frames, opt
         assert (
             sf.read(actual, dtype="float32")[0].tobytes() == sf.read(expected, dtype="float32")[0].tobytes()
         )
+
+
+@torch.no_grad()
+@pytest.mark.parametrize("count", [1, 3])
+@pytest.mark.parametrize(
+    ("residual", "unwanted", "estimated"),
+    [("", {"vocals", "bass"}, {1}), ("bass", {"vocals", "drums"}, {0, 1, 2}), ("bass", {"bass"}, {0, 1})],
+)
+def test_unwanted_stems_are_neither_estimated_nor_written(
+    tmp_path, streamed, threads, count, residual, unwanted, estimated
+):
+    threads(count)
+    names = ["vocals", "drums", "bass"]
+    shape = {"stft_n_fft": 64, "stft_hop_length": HOP, "stft_win_length": 64, "freqs_per_bands": (1, 8, 24)}
+    torch.manual_seed(1)
+    network = bs_roformer.BSRoformer(dim=16, depth=1, dim_head=16, heads=2, stereo=True, num_stems=3, **shape)
+    source = write_song(tmp_path / "mix.wav", 150)
+    every = separator(tmp_path / "all", names, residual=residual)
+    some = separator(tmp_path / "some", names, residual=residual)
+    every.model_run = some.model_run = network.eval()
+    streamed(every, source)
+    ran = set()
+    for index, estimator in enumerate(network.mask_estimators):
+        estimator.register_forward_hook(lambda *_, index=index: ran.add(index))
+    some.unwanted = unwanted
+    estimators = network.mask_estimators
+    written = streamed(some, source)
+    assert ran == estimated
+    assert network.mask_estimators is estimators
+    assert len(written) == 3 - len(unwanted)
+    assert sorted(path.name for path in (tmp_path / "some").iterdir()) == sorted(written)
+    for name in written:
+        alone, together = (
+            sf.read(tmp_path / folder / name, dtype="float32")[0] for folder in ("some", "all")
+        )
+        assert alone.tobytes() == together.tobytes()
 
 
 def test_streaming_reports_each_chunk_and_can_be_stopped(tmp_path, streamed, monkeypatch):

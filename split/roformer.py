@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -17,6 +17,31 @@ def _hamming(width: int) -> torch.Tensor:
     return torch.tensor(0.54 + (1 - 0.54) * np.cos(np.linspace(-np.pi, np.pi, width)), dtype=torch.float32)
 
 
+class _NoMask(torch.nn.Module):
+    def __init__(self, estimator: torch.nn.Module) -> None:
+        super().__init__()
+        self.width = sum(estimator.dim_inputs)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x.new_zeros(*x.shape[:-2], self.width)
+
+
+@contextmanager
+def _without_masks(network: torch.nn.Module, skipped: list[int]):
+    """Answer silence for the skipped stems instead of estimating their masks.
+
+    Leaving them out would change the shape of what follows, and with it how the other stems round.
+    """
+    estimators = network.mask_estimators
+    network.mask_estimators = torch.nn.ModuleList(
+        _NoMask(estimator) if index in skipped else estimator for index, estimator in enumerate(estimators)
+    )
+    try:
+        yield
+    finally:
+        network.mask_estimators = estimators
+
+
 @torch.no_grad()
 def separate(instance, source: Path, bar: Callable[[list[int]], Iterable[int]]) -> list[str]:
     """Write the samples MDXCSeparator.separate writes, each block once no later chunk can change it."""
@@ -25,10 +50,16 @@ def separate(instance, source: Path, bar: Callable[[list[int]], Iterable[int]]) 
     names = (
         [instance.primary_stem_name, instance.secondary_stem_name] if target else config.training.instruments
     )
+    wanted = [name for name in names if name.lower() not in instance.unwanted]
     instance.audio_file_base = source.stem
-    outputs = [instance.get_stem_output_path(name, None) for name in names]
+    outputs = [instance.get_stem_output_path(name, None) for name in wanted]
+    # a residual is what every other stem leaves of the mix
+    estimated = names if target or any(name.lower() == instance.residual for name in wanted) else wanted
+    skipped = [index for index, name in enumerate(names) if name not in estimated]
 
     with ExitStack() as stack:
+        if skipped:
+            stack.enter_context(_without_masks(instance.model_run, skipped))
         track = stack.enter_context(sf.SoundFile(source))
         writers = [
             stack.enter_context(
@@ -67,7 +98,7 @@ def separate(instance, source: Path, bar: Callable[[list[int]], Iterable[int]]) 
             if instance.residual:
                 name = next(name for name in stems if name.lower() == instance.residual)
                 stems[name] = mix - sum(wave for key, wave in stems.items() if key != name)
-            for writer, wave in zip(writers, stems.values(), strict=True):
+            for writer, wave in zip(writers, (stems[name] for name in wanted), strict=True):
                 if not np.isfinite(wave).all():
                     raise InvalidAudioDataError("Audio data must contain only finite values")
                 writer.write(wave.T)

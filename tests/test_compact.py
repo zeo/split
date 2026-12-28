@@ -187,13 +187,13 @@ def test_subset_scratch_budget_saves_only_unwritten_stems(tier):
     model = catalog.MODELS[step.models[0]]
     (base,) = catalog.plan("band4", "fast")
     wanted = ["vocals"]
-    assert engine._streaming_stems(model, step, engine._needed_stems(step, (), wanted)) == {"vocals"}
+    assert engine._selected_stems(model, step, engine._needed_stems(step, (), wanted)) == {"vocals"}
     downstream = catalog.Step(("karaoke-anvuew",), {"lead": "lead"}, "drums")
-    assert engine._streaming_stems(model, step, engine._needed_stems(step, (downstream,), wanted)) == {
+    assert engine._selected_stems(model, step, engine._needed_stems(step, (downstream,), wanted)) == {
         "vocals",
         "drums",
     }
-    assert engine._streaming_stems(catalog.MODELS[base.models[0]], base, {"vocals"}) is None
+    assert engine._selected_stems(catalog.MODELS[base.models[0]], base, {"vocals"}) is None
     with_subset = engine.work_bytes(recipe, wanted, 60, 48000, 2, work_rate=model.work_rate)
     without = engine.work_bytes((base,), wanted, 60, 48000, 2, work_rate=model.work_rate)
     assert without - with_subset == 3 * model.work_rate * 2 * 4 * 60

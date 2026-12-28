@@ -40,6 +40,7 @@ SPECTRAL_HOP = 1024
 SPECTRAL_FRAMES = 512 * SPECTRAL_HOP
 SPECTRAL_MIN_FRAMES = 30 * media.WORK_RATE  # avoid chunk setup on short clips
 _STREAMING_ARCHES = {"scformer", "subroformer"}
+_SELECTIVE_ARCHES = {*_STREAMING_ARCHES, "roformer"}
 _WHOLE_SONG_ARCHES = {"mdx23c", "demucs"}
 
 
@@ -342,8 +343,8 @@ def _needed_stems(step: Step, later: tuple[Step, ...], wanted: list[str]) -> set
     return needed
 
 
-def _streaming_stems(model: Model, step: Step, needed: set[str]) -> set[str] | None:
-    if model.arch not in _STREAMING_ARCHES or step.keep:
+def _selected_stems(model: Model, step: Step, needed: set[str]) -> set[str] | None:
+    if model.arch not in _SELECTIVE_ARCHES or step.keep:
         return None
     outputs = set(model.stems.values())
     selected = outputs & needed
@@ -366,7 +367,7 @@ def work_bytes(
         needed = _needed_stems(step, recipe[index + 1 :], wanted)
         for model_id in step.models:
             model = MODELS[model_id]
-            selected = _streaming_stems(model, step, needed)
+            selected = _selected_stems(model, step, needed)
             model_stems += len(model.stems) if selected is None else len(selected)
     averaged = sum(len(step.outputs) for step in recipe if len(step.models) > 1)
     floats = float_second * (1 + model_stems + averaged + len(wanted))
@@ -663,6 +664,9 @@ class Runner:
             return compact.separate(network, source, out, device, report, stems=stems)
         _limit_gpu(GPU_FLOOR)
         separator = self._load(model, out)
+        separator.model_instance.unwanted = {
+            label for label, stem in model.stems.items() if stems is not None and stem not in stems
+        }
         _Bar.sink = report
         try:
             for attempt in range(3):
@@ -763,7 +767,7 @@ class Runner:
                     checkpoint()
 
                 out = step_dir / model.id
-                selected = _streaming_stems(model, step, needed)
+                selected = _selected_stems(model, step, needed)
                 run_options = {"stems": selected} if selected is not None else {}
                 results.append(
                     self._run_model(

@@ -18,14 +18,15 @@ def fake_runner(monkeypatch):
     runner.separator = None
     runner.notes = []
 
-    def run_model(model, source, out, report):
+    def run_model(model, source, out, report, *, stems=None):
         out.mkdir(parents=True, exist_ok=True)
         data, rate = sf.read(source, dtype="float32", always_2d=True)
-        stems = list(dict.fromkeys(model.stems.values()))
+        outputs = list(dict.fromkeys(model.stems.values()))
         produced = {}
-        for stem in stems:
-            produced[stem] = out / f"{stem}.wav"
-            sf.write(produced[stem], data / len(stems), rate, subtype="FLOAT")
+        for stem in outputs:
+            if stems is None or stem in stems:
+                produced[stem] = out / f"{stem}.wav"
+                sf.write(produced[stem], data / len(outputs), rate, subtype="FLOAT")
         report(1.0)
         return produced
 
@@ -138,10 +139,10 @@ def test_ultra_retires_model_files_before_the_next_step_and_encoding(monkeypatch
     # A model may also return an absolute path outside its scratch folder.
     external = song(tmp_path / "external.wav", channels=2, rate=44100, seconds=0.25)
 
-    def model(info, source, out, report):
+    def model(info, source, out, report, **options):
         if len(folders) == 3:
             assert source.is_file() and all(not folder.exists() for folder in folders)
-        result = run(info, source, out, report)
+        result = run(info, source, out, report, **options)
         if not folders:
             result["instrumental"] = external
         folders.append(out)
