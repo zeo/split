@@ -981,22 +981,22 @@ test("a host refusing suspension can still load, play and seek", async (t) => {
   assert.equal(started.at(-1).started.offset, 4);
 });
 
-function stereoBuffer() {
-  const samples = [new Float32Array(16), new Float32Array(16)];
-  return { samples, numberOfChannels: 2, getChannelData: (i) => samples[i] };
-}
+// reading a channel makes ceri copy all of it, so letting go of a preview must not
+let reads = 0;
+beforeEach(() => { reads = 0; });
+const decoded = () => ({ numberOfChannels: 2, getChannelData() { reads++; return new Float32Array(16); } });
 
-test("closing an unplayed preview releases all PCM and a late close cannot disturb a new session", async () => {
+test("closing an unplayed preview lets go of its audio and a late close cannot disturb a new session", async () => {
   const closed = Promise.withResolvers();
   let calls = 0;
   mixer.context.close = () => { calls++; return closed.promise; };
-  const tracks = [...mixer.channels.values()].map((channel) => (channel.buffer = stereoBuffer()));
+  const lanes = [...mixer.channels.values()];
+  for (const lane of lanes) lane.buffer = decoded();
   mixer.seek(4);
-  const bytes = tracks.flatMap((track) => track.samples.map((s) => s.buffer));
-  assert.ok(bytes.every((b) => b.byteLength === 64));
   mixer.dispose();
   mixer.dispose();
-  assert.ok(bytes.every((b) => !b.byteLength));
+  assert.ok(lanes.every((lane) => lane.buffer === null));
+  assert.equal(reads, 0);
   assert.equal(calls, 1);
   assert.equal(mixer.context, null);
   assert.equal(mixer.master, null);
@@ -1008,44 +1008,23 @@ test("closing an unplayed preview releases all PCM and a late close cannot distu
   assert.equal(await mixer.play(), true);
 });
 
-test("a host that disallows transfer or rejects close cannot block the next preview", async () => {
+test("a context that refuses to close cannot block the next preview", async () => {
   const old = mixer.channels.get("original");
-  const valid = stereoBuffer();
-  old.buffer = { numberOfChannels: 1, getChannelData() { throw new TypeError("not transferable"); } };
-  mixer.channels.get("vocals").buffer = valid;
+  old.buffer = decoded();
   mixer.context.close = () => { throw new Error("context gone"); };
   assert.equal(await mixer.load([{ stem: "next", url: "next" }], 30), true);
   assert.equal(old.buffer, null);
-  assert.ok(valid.samples.every((s) => !s.byteLength));
   assert.equal(await mixer.play(), true);
 });
 
-test("unsupported transfer falls back to collection without reading the sample data", (t) => {
-  const original = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "transfer");
-  t.after(() => Object.defineProperty(ArrayBuffer.prototype, "transfer", original));
-  delete ArrayBuffer.prototype.transfer;
-  let reads = 0;
+test("closing a preview that played lets go of its audio without reading it back", async () => {
   const lane = mixer.channels.get("drums");
-  lane.buffer = { numberOfChannels: 1, getChannelData() { reads++; } };
-  mixer.dispose();
-  assert.equal(reads, 0);
-  assert.equal(lane.buffer, null);
-});
-
-test("never read back samples acquired for playback, even after pause; cleanup resets on reload", async () => {
-  let reads = 0;
-  const lane = mixer.channels.get("drums");
-  lane.buffer = { numberOfChannels: 2, getChannelData() { reads++; } };
+  lane.buffer = decoded();
   await mixer.play();
   mixer.pause();
   mixer.dispose();
-  assert.equal(reads, 0);
   assert.equal(lane.buffer, null);
-  await mixer.load([{ stem: "next", url: "next" }], 10);
-  const track = stereoBuffer();
-  mixer.channels.get("next").buffer = track;
-  mixer.dispose();
-  assert.ok(track.samples.every((s) => !s.byteLength));
+  assert.equal(reads, 0);
 });
 
 test("pause keeps a played graph ready; disposal closes it without waiting to reopen", async (t) => {
@@ -1076,42 +1055,42 @@ test("discard during a pending start never touches the replacement graph", async
   old.resume = () => resume.promise;
   old.close = async () => {};
   const play = mixer.play();
-  const track = stereoBuffer();
-  mixer.channels.get("drums").buffer = track;
+  const lane = mixer.channels.get("drums");
   mixer.dispose();
   await mixer.load([{ stem: "next", url: "next" }], 10);
   assert.notEqual(mixer.context, old);
   assert.equal(await mixer.play(), true);
   resume.resolve();
   assert.equal(await play, false);
-  assert.ok(track.samples.every((s) => !s.byteLength));
+  assert.equal(lane.buffer, null);
   assert.equal(started.length, 1);
   assert.equal(mixer.playing, true);
 });
 
-test("closing mid-decode discards ready lanes without releasing a replacement's data", async (t) => {
+test("closing mid-decode lets go of ready lanes and keeps a replacement's data", async (t) => {
   const delayed = Promise.withResolvers();
-  const ready = stereoBuffer();
+  const ready = decoded();
   const old = mixer.context;
   t.mock.method(globalThis, "fetch", async (url) => ({ ok: true, arrayBuffer: async () => url }));
   old.decodeAudioData = (url) => url === "slow" ? delayed.promise : ready;
   const loading = mixer.load(["ready", "slow"].map((stem) => ({ stem, url: stem })), 10);
   await settle();
-  assert.equal(mixer.channels.get("ready").buffer, ready);
+  const lane = mixer.channels.get("ready");
+  assert.equal(lane.buffer, ready);
   old.close = async () => {};
   mixer.dispose();
-  assert.ok(ready.samples.every((s) => !s.byteLength));
+  assert.equal(lane.buffer, null);
   assert.equal(await mixer.load([{ stem: "slow", url: "next" }], 10), true);
   const replacement = mixer.channels.get("slow").buffer;
-  delayed.resolve(stereoBuffer());
+  delayed.resolve(decoded());
   assert.equal(await loading, false);
   assert.equal(mixer.channels.get("slow").buffer, replacement);
   assert.equal(await mixer.play(), true);
 });
 
-test("failed previews release ready and late PCM without touching an already playing retry", async (t) => {
+test("failed previews let go of ready and late audio without touching an already playing retry", async (t) => {
   const fail = Promise.withResolvers(), delayed = Promise.withResolvers();
-  const ready = stereoBuffer(), late = stereoBuffer(), retry = stereoBuffer();
+  const ready = decoded(), late = decoded(), retry = decoded();
   t.mock.method(globalThis, "fetch", async (url) => {
     if (url === "bad") return fail.promise;
     return { ok: true, arrayBuffer: async () => url };
@@ -1120,29 +1099,30 @@ test("failed previews release ready and late PCM without touching an already pla
   mixer.context.decodeAudioData = (url) => results[url];
   const loading = mixer.load(["ready", "late", "bad"].map((stem) => ({ stem, url: stem })), 10);
   await settle();
-  assert.equal(mixer.channels.get("ready").buffer, ready);
+  const lane = mixer.channels.get("ready");
+  assert.equal(lane.buffer, ready);
   fail.resolve({ ok: false, status: 404 });
   await assert.rejects(loading, /bad track answered 404/);
-  assert.ok(ready.samples.every((s) => !s.byteLength));
+  assert.equal(lane.buffer, null);
   assert.equal(await mixer.load([{ stem: "late", url: "retry" }], 10), true);
   assert.equal(await mixer.play(), true);
   delayed.resolve(late);
   await settle();
-  assert.ok(late.samples.every((s) => !s.byteLength));
-  assert.ok(retry.samples.every((s) => s.byteLength === 64));
   assert.equal(mixer.channels.get("late").buffer, retry);
+  assert.equal(reads, 0);
   assert.equal(mixer.playing, true);
 });
 
-test("closing before the first decode finishes releases its private samples too", async (t) => {
+test("closing before the first decode finishes drops its late result", async (t) => {
   const delayed = Promise.withResolvers();
-  const late = stereoBuffer();
   t.mock.method(mixer.context, "decodeAudioData", () => delayed.promise);
   const loading = mixer.load([{ stem: "first", url: "first" }], 10);
   await settle();
+  const lane = mixer.channels.get("first");
   mixer.dispose();
-  delayed.resolve(late);
+  delayed.resolve(decoded());
   assert.equal(await loading, false);
-  assert.ok(late.samples.every((s) => !s.byteLength));
+  assert.equal(lane.buffer, null);
+  assert.equal(reads, 0);
 });
 

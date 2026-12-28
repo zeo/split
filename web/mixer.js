@@ -21,20 +21,6 @@ export function wrap(elapsed, loop) {
   return loop.start + ((elapsed - loop.start) % (loop.end - loop.start));
 }
 
-// Browsers can keep a discarded AudioBuffer alive for minutes. Detach only
-// private, unplayed samples: reading channels after a source has acquired
-// them can make the browser copy the whole track just to discard it.
-function discardSamples(buffer) {
-  if (typeof ArrayBuffer.prototype.transfer !== "function") return;
-  try {
-    for (let i = 0; i < buffer.numberOfChannels; i++) {
-      buffer.getChannelData(i).buffer.transfer(0);
-    }
-  } catch {
-    // Non-transferable backing stores fall back to normal collection.
-  }
-}
-
 async function suspendContext(context) {
   try {
     await context.suspend();
@@ -67,7 +53,6 @@ export class Mixer {
     this.playing = false;
     this.starting = null;
     this.mode = "buffer";
-    this.samplesUsed = false;
     this.generation = 0;
     this.audioRequests = null;
     this.region = null;
@@ -157,12 +142,8 @@ export class Mixer {
         const bytes = await response.arrayBuffer();
         if (generation !== this.generation) return;
         const buffer = await context.decodeAudioData(bytes);
-        // Decoding cannot be aborted. This late result never reached a
-        // source, even if a replacement session has already started playing.
-        if (generation !== this.generation) {
-          discardSamples(buffer);
-          return;
-        }
+        // decoding cannot be aborted, and a replacement session may already be playing
+        if (generation !== this.generation) return;
         channel.buffer = buffer;
       }
       if (generation === this.generation) onReady?.(stem);
@@ -293,7 +274,6 @@ export class Mixer {
           for (const channel of this.channels.values()) channel.element.currentTime = this.offset;
         }
       } else {
-        this.samplesUsed = true;
         const when = context.currentTime + 0.04;
         for (const channel of this.channels.values()) {
           const source = context.createBufferSource();
@@ -436,7 +416,6 @@ export class Mixer {
   releaseTracks() {
     this.halt();
     for (const channel of this.channels.values()) {
-      if (channel.buffer && !this.samplesUsed) discardSamples(channel.buffer);
       channel.buffer = null;
       if (channel.element) {
         channel.element.src = "";
@@ -459,7 +438,6 @@ export class Mixer {
       channel.analyser.disconnect();
     }
     this.channels.clear();
-    this.samplesUsed = false;
     if (this.context?.close) {
       // A silent graph can still run the audio device after playback.
       // Detach it now so a late close cannot affect the next preview.
