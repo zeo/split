@@ -91,8 +91,8 @@ def self_test() -> None:
     from . import engine, media, paths
 
     paths.expose_ffmpeg()
-    engine._separator_class()
     engine._silence_progress_bars()
+    engine._separator_class()
     engine._speed_up_roformers()
     engine._stream_roformers()
     separator = "audio_separator.separator"

@@ -1,7 +1,11 @@
 """Compare the streamed RoFormers with audio-separator's whole-track pass."""
 
+import importlib
 import logging
 import math
+import os
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -12,8 +16,9 @@ from audio_separator.separator.exceptions import InvalidAudioDataError
 from audio_separator.separator.uvr_lib_v5.roformer import attend, bs_roformer, mel_band_roformer, rotary
 from ml_collections import ConfigDict
 from rotary_embedding_torch import RotaryEmbedding
+from scipy import signal
 
-from split import engine
+from split import engine, roformer
 
 HOP, FRAMES = 8, 6
 WIDTH = HOP * (FRAMES - 1)
@@ -196,26 +201,49 @@ def test_rotary_on_the_cpu_is_exact_however_threads_split_it(threads, count, bat
 
 @torch.no_grad()
 @pytest.mark.parametrize(
-    ("network", "bands"),
+    ("module", "network", "bands"),
     [
-        (bs_roformer.BSRoformer, {"freqs_per_bands": (1, 8, 24)}),
-        (mel_band_roformer.MelBandRoformer, {"num_bands": 4}),
+        (bs_roformer, "BSRoformer", {"freqs_per_bands": (1, 8, 24)}),
+        (mel_band_roformer, "MelBandRoformer", {"num_bands": 4}),
     ],
 )
-def test_roformers_on_the_cpu_separate_the_same_samples(monkeypatch, threads, network, bands):
+def test_roformers_on_the_cpu_separate_the_same_samples(monkeypatch, threads, module, network, bands):
     threads(1)
+    shape = {"stft_n_fft": 64, "stft_hop_length": 16, "stft_win_length": 64, "stereo": True}
+
+    def build(source):
+        torch.manual_seed(1)
+        return getattr(source, network)(dim=16, depth=1, dim_head=16, heads=2, **shape, **bands).eval()
+
+    audio = torch.randn(1, 2, 1600, generator=torch.Generator().manual_seed(2))
+    expected = build(module)(audio)
+
     # put back what the engine replaces for the whole process
     monkeypatch.setattr(attend.Attend, "__init__", attend.Attend.__init__)
-    for patched in (bs_roformer, mel_band_roformer):
-        monkeypatch.setattr(patched, "_rotate_queries_or_keys", rotary.rotate_queries_or_keys)
-    torch.manual_seed(1)
-    shape = {"stft_n_fft": 64, "stft_hop_length": 16, "stft_win_length": 64, "stereo": True}
-    model = network(dim=16, depth=1, dim_head=16, heads=2, **shape, **bands).eval()
-    audio = torch.randn(1, 2, 1600)
-    expected = model(audio)
-
     # nothing may fall back to the version the engine replaces
-    for patched in (bs_roformer, mel_band_roformer):
-        monkeypatch.setattr(patched, "_rotate_queries_or_keys", None)
+    monkeypatch.setattr(rotary, "rotate_queries_or_keys", None)
     engine._speed_up_roformers()
-    assert torch.equal(model(audio), expected)
+    monkeypatch.delitem(sys.modules, module.__name__)
+    assert torch.equal(build(importlib.import_module(module.__name__))(audio), expected)
+
+
+@pytest.mark.parametrize("width", [2, 7, 409600, 749259])
+def test_the_chunk_window_is_scipys(width):
+    expected = torch.tensor(signal.windows.hamming(width), dtype=torch.float32)
+    assert torch.equal(roformer._hamming(width), expected)
+
+
+def test_the_engine_starts_without_libraries_most_songs_never_use():
+    script = """
+import sys
+from split import engine
+engine.Runner()
+print(*{"scipy.signal", "numba"} & sys.modules.keys())
+from audio_separator.separator.architectures.mdxc_separator import signal, spec_utils
+print(*signal.windows.hamming(3).round(2), *spec_utils.correlate([1, 2], [3]))
+from audio_separator.separator.uvr_lib_v5.roformer import bs_roformer, mel_band_roformer
+print(*(net._rotate_queries_or_keys.__module__ for net in (bs_roformer, mel_band_roformer)))
+"""
+    env = {**os.environ, "SPLIT_DEVICE": "cpu"}
+    ran = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, check=True)
+    assert ran.stdout.splitlines() == ["", "0.08 1.0 0.08 3 6", "split.engine split.engine"]

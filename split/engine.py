@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import gc
+import importlib
 import logging
 import math
 import os
@@ -16,6 +17,7 @@ import types
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack, contextmanager
+from operator import attrgetter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -76,10 +78,36 @@ class _Bar:
         return False
 
 
+@contextmanager
+def _deferred_signal():
+    """Load audio-separator without scipy.signal, which takes longer than all the rest of it.
+
+    Only passes split never runs would call it, and those still get the real one.
+    """
+    name = "scipy.signal"
+    if name in sys.modules:
+        yield
+        return
+
+    def deferred(function: str):
+        return lambda *args, **kwargs: attrgetter(function)(importlib.import_module(name))(*args, **kwargs)
+
+    stand_in = types.ModuleType(name)
+    stand_in.correlate = deferred("correlate")
+    stand_in.hilbert = deferred("hilbert")
+    stand_in.windows = types.SimpleNamespace(hamming=deferred("windows.hamming"))
+    sys.modules[name] = stand_in
+    try:
+        yield
+    finally:
+        del sys.modules[name]
+
+
 def _silence_progress_bars() -> None:
-    from audio_separator.separator import separator
-    from audio_separator.separator.architectures import mdxc_separator
-    from audio_separator.separator.uvr_lib_v5.demucs import apply, utils
+    with _deferred_signal():
+        from audio_separator.separator import separator
+        from audio_separator.separator.architectures import mdxc_separator
+        from audio_separator.separator.uvr_lib_v5.demucs import apply, utils
 
     for module in (separator, mdxc_separator):
         module.tqdm = _Bar
@@ -126,9 +154,9 @@ def _rotate_on_cpu(rotary_embed, tensor):
 
 def _speed_up_roformers() -> None:
     import torch
-    from audio_separator.separator.uvr_lib_v5.roformer import attend, bs_roformer, mel_band_roformer
+    from audio_separator.separator.uvr_lib_v5.roformer import attend, rotary
 
-    plain = bs_roformer._rotate_queries_or_keys
+    plain = rotary.rotate_queries_or_keys
 
     def rotate(rotary_embed, tensor):
         full_width = rotary_embed.freqs.shape[-1] * 2 == tensor.shape[-1]
@@ -139,8 +167,9 @@ def _speed_up_roformers() -> None:
                 return _rotate_on_cpu(rotary_embed, tensor)
         return plain(rotary_embed, tensor)
 
-    bs_roformer._rotate_queries_or_keys = rotate
-    mel_band_roformer._rotate_queries_or_keys = rotate
+    # the networks copy this as they are imported; the mel-band one brings numba along, so leave
+    # that to the first model that needs it
+    rotary.rotate_queries_or_keys = rotate
 
     # upstream only allows the flash kernel on an a100; every sm80+ card supports it in fp16
     setup = attend.Attend.__init__

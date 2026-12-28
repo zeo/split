@@ -10,7 +10,11 @@ import numpy as np
 import soundfile as sf
 import torch
 from audio_separator.separator.exceptions import InvalidAudioDataError
-from scipy import signal
+
+
+def _hamming(width: int) -> torch.Tensor:
+    """The window audio-separator takes from scipy.signal, which is slow to import."""
+    return torch.tensor(0.54 + (1 - 0.54) * np.cos(np.linspace(-np.pi, np.pi, width)), dtype=torch.float32)
 
 
 @torch.no_grad()
@@ -41,7 +45,7 @@ def separate(instance, source: Path, bar: Callable[[list[int]], Iterable[int]]) 
         starts = instance._roformer_chunk_starts(track.frames, width, width // instance.overlap)
 
         device = next(instance.model_run.parameters()).device
-        window = torch.tensor(signal.windows.hamming(width), dtype=torch.float32)
+        window = _hamming(width)
         sums = torch.zeros(1 if target else len(names), track.channels, width)
         weights = torch.zeros(width)
         for start, following in zip(bar(starts), [*starts[1:], track.frames], strict=True):
