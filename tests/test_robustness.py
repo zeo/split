@@ -75,8 +75,8 @@ def test_the_gpu_limit_follows_free_memory_down_to_the_floor(monkeypatch):
 def test_a_song_too_big_for_the_free_memory_is_refused(monkeypatch):
     kit = catalog.plan("drums", "best")
     assert engine.work_memory(kit, 3600) > 4 * engine.work_memory(kit, 240)
-    six = catalog.plan("band6", "best")
-    assert engine.work_memory(six, 3600) == engine.MODEL_MEMORY
+    for streamed in (catalog.plan("band6", "best"), catalog.plan("band4", "fast")):
+        assert engine.work_memory(streamed, 3600) == engine.MODEL_MEMORY
     monkeypatch.setattr(paths, "free_memory", lambda: 2 << 30)
     paths.require_memory(1 << 30, "Separating this song")
     with pytest.raises(paths.NoMemory) as refused:

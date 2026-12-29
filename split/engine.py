@@ -44,7 +44,7 @@ SPECTRAL_FRAMES = 512 * SPECTRAL_HOP
 SPECTRAL_MIN_FRAMES = 30 * media.WORK_RATE  # avoid chunk setup on short clips
 _STREAMING_ARCHES = {"scformer", "subroformer"}
 _SELECTIVE_ARCHES = {*_STREAMING_ARCHES, "roformer"}
-_WHOLE_SONG_ARCHES = {"mdx23c", "demucs"}
+_WHOLE_SONG_ARCHES = {"mdx23c"}
 
 
 class _Bar:
@@ -111,12 +111,9 @@ def _silence_progress_bars() -> None:
     with _deferred_signal():
         from audio_separator.separator import separator
         from audio_separator.separator.architectures import mdxc_separator
-        from audio_separator.separator.uvr_lib_v5.demucs import apply, utils
 
     for module in (separator, mdxc_separator):
         module.tqdm = _Bar
-    for module in (apply, utils):
-        module.tqdm = types.SimpleNamespace(tqdm=_Bar)
 
 
 def _rotate_fast(rotary_embed, tensor):
@@ -254,6 +251,20 @@ def _adopted_weights():
         nn.Module.load_state_dict = load
         for layer, reset in zip(layers, resets, strict=True):
             layer.reset_parameters = reset
+
+
+def _stream_demucs() -> None:
+    from audio_separator.separator.architectures.demucs_separator import DemucsSeparator
+
+    from . import demucs
+
+    def separate(self, path, names=None):
+        if self.demucs_model_instance is None:
+            with _adopted_weights():
+                self.demucs_model_instance = demucs.load(self)
+        return demucs.separate(self, Path(path), _Bar)
+
+    DemucsSeparator.separate = separate
 
 
 def _separator_class():
@@ -605,6 +616,7 @@ class Runner:
         _silence_progress_bars()
         _speed_up_roformers()
         _stream_roformers()
+        _stream_demucs()
         self.separator = None
         self.notes: list[str] = []
 

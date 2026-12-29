@@ -95,6 +95,7 @@ def self_test() -> None:
     engine._separator_class()
     engine._speed_up_roformers()
     engine._stream_roformers()
+    engine._stream_demucs()
     separator = "audio_separator.separator"
     for name in ("mdxc_separator", "demucs_separator"):
         importlib.import_module(f"{separator}.architectures.{name}")
