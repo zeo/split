@@ -9,6 +9,7 @@ import torch
 import torch.nn.functional as F
 
 from split import _scformer, catalog, compact, engine, media, subroformer
+from split._subroformer import sub_roformer
 
 
 def test_compact_is_opt_in():
@@ -199,6 +200,29 @@ def test_subset_scratch_budget_saves_only_unwritten_stems(tier):
     assert without - with_subset == 3 * model.work_rate * 2 * 4 * 60
 
 
+@torch.inference_mode()
+@pytest.mark.parametrize("backend", [_scformer, sub_roformer])
+def test_a_block_gives_the_same_audio_in_pieces(monkeypatch, backend):
+    monkeypatch.setattr(engine, "PIECE_ROWS", 1000)
+    torch.manual_seed(1)
+    options = {}
+    if backend is _scformer:
+        rotary = _scformer.RotaryEmbedding(8)
+        block = _scformer.Transformer(dim=16, depth=1, dim_head=8, heads=2, rotary_embed=rotary)
+        layer = block.layers[0][1]
+    else:
+        block = sub_roformer.TransformerBlock(16, 2)
+        layer = block.ffn
+        options = {"rope": sub_roformer.RoPE(8), "pos": None}
+    x = torch.randn(62, 101, 16)
+    expected = block(x, **options)
+    bands = []
+    layer.register_forward_hook(lambda _, inputs, out: bands.append(len(inputs[0])))
+    engine._run_in_pieces(block)
+    torch.testing.assert_close(block(x, **options), expected, rtol=0, atol=1e-5)
+    assert bands == [12, 12, 12, 12, 12, 2]
+
+
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is not installed")
 @pytest.mark.parametrize("tier", ["compact", "subroformer"])
 def test_worker_preserves_requested_stems_and_preview(tmp_path, monkeypatch, tier):
@@ -207,6 +231,8 @@ def test_worker_preserves_requested_stems_and_preview(tmp_path, monkeypatch, tie
     monkeypatch.setattr(runner, "_check_weights", lambda *_: None)
     monkeypatch.setattr(compact, "load_model", lambda *_: MockModel())
     monkeypatch.setattr(subroformer, "load_model", lambda *_: MockModel())
+    in_pieces = []
+    monkeypatch.setattr(engine, "_run_in_pieces", in_pieces.append)
     original_separate = compact.separate
 
     def small_windows(*args, **kwargs):
@@ -234,6 +260,7 @@ def test_worker_preserves_requested_stems_and_preview(tmp_path, monkeypatch, tie
         lambda **_: None,
     )
     assert result["outputs"] == {"drums": "drums.wav"}
+    assert len(in_pieces) == 1
     assert sf.info(tmp_path / "drums.wav").channels == 1
     assert {file.stem for file in (tmp_path / "peaks").iterdir()} == {"drums", "original"}
     assert not (tmp_path / "work").exists()

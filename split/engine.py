@@ -184,26 +184,26 @@ def _speed_up_roformers() -> None:
 
 
 def _run_in_pieces(network) -> None:
-    """Take a RoFormer's bands or frames through each block a few at a time.
+    """Take a network's bands or frames through each block a few at a time.
 
     They don't depend on each other, and what a block works on then fits the CPU's cache.
     """
     import torch
 
     def in_pieces(forward):
-        def run(x):
+        def run(x, **options):
             length = x.shape[1]
             step = KERNEL_ROWS // math.gcd(KERNEL_ROWS, length)
             step *= max(1, round(PIECE_ROWS / (step * length)))
             whole = torch.empty_like(x)
             for piece, done in zip(x.split(step), whole.split(step), strict=True):
-                done.copy_(forward(piece))
+                done.copy_(forward(piece, **options))
             return whole
 
         return run
 
     for block in network.modules():
-        if type(block).__name__ == "Transformer" and "forward" not in vars(block):
+        if type(block).__name__ in ("Transformer", "TransformerBlock") and "forward" not in vars(block):
             block.forward = in_pieces(block.forward)
 
 
@@ -686,23 +686,20 @@ class Runner:
             _limit_gpu(None)
             device = torch.device(self.device["kind"])
             checkpoint, config = (paths.models_dir() / f.name for f in model.files)
+            load, options = compact.load_model, {}
             if model.arch == "subroformer":
                 from . import subroformer
 
-                network = subroformer.load_model(checkpoint, config, device)
-                return compact.separate(
-                    network,
-                    source,
-                    out,
-                    device,
-                    report,
-                    width=subroformer.WIDTH,
-                    overlap=subroformer.OVERLAP,
-                    rate=subroformer.WORK_RATE,
-                    stems=stems,
-                )
-            network = compact.load_model(checkpoint, config, device)
-            return compact.separate(network, source, out, device, report, stems=stems)
+                load = subroformer.load_model
+                options = {
+                    "width": subroformer.WIDTH,
+                    "overlap": subroformer.OVERLAP,
+                    "rate": subroformer.WORK_RATE,
+                }
+            network = load(checkpoint, config, device)
+            if self.device["kind"] == "cpu":
+                _run_in_pieces(network)
+            return compact.separate(network, source, out, device, report, stems=stems, **options)
         _limit_gpu(GPU_FLOOR)
         separator = self._load(model, out)
         separator.model_instance.unwanted = {
