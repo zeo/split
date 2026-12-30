@@ -7,9 +7,10 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import numpy as np
-import soundfile as sf
 import torch
 from audio_separator.separator.exceptions import InvalidAudioDataError
+
+from .stems import open_song
 
 
 def _hamming(width: int) -> torch.Tensor:
@@ -51,8 +52,6 @@ def separate(instance, source: Path, bar: Callable[[list[int]], Iterable[int]]) 
         [instance.primary_stem_name, instance.secondary_stem_name] if target else config.training.instruments
     )
     wanted = [name for name in names if name.lower() not in instance.unwanted]
-    instance.audio_file_base = source.stem
-    outputs = [instance.get_stem_output_path(name, None) for name in wanted]
     # a residual is what every other stem leaves of the mix
     estimated = names if target or any(name.lower() == instance.residual for name in wanted) else wanted
     skipped = [index for index, name in enumerate(names) if name not in estimated]
@@ -60,15 +59,7 @@ def separate(instance, source: Path, bar: Callable[[list[int]], Iterable[int]]) 
     with ExitStack() as stack:
         if skipped:
             stack.enter_context(_without_masks(instance.model_run, skipped))
-        track = stack.enter_context(sf.SoundFile(source))
-        writers = [
-            stack.enter_context(
-                sf.SoundFile(
-                    Path(instance.output_dir) / name, "w", track.samplerate, track.channels, subtype="FLOAT"
-                )
-            )
-            for name in outputs
-        ]
+        track, outputs, write = stack.enter_context(open_song(instance, source, wanted))
         override = instance._use_model_segment_override(track.frames / track.samplerate)
         segment = instance.segment_size if override else config.inference.dim_t
         hop = getattr(config.model, "stft_hop_length", None) or config.audio.hop_length
@@ -98,10 +89,7 @@ def separate(instance, source: Path, bar: Callable[[list[int]], Iterable[int]]) 
             if instance.residual:
                 name = next(name for name in stems if name.lower() == instance.residual)
                 stems[name] = mix - sum(wave for key, wave in stems.items() if key != name)
-            for writer, wave in zip(writers, (stems[name] for name in wanted), strict=True):
-                if not np.isfinite(wave).all():
-                    raise InvalidAudioDataError("Audio data must contain only finite values")
-                writer.write(wave.T)
+            write(stems[name] for name in wanted)
 
             rest = width - done
             sums[..., :rest] = sums[..., done:].clone()

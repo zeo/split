@@ -44,7 +44,6 @@ SPECTRAL_FRAMES = 512 * SPECTRAL_HOP
 SPECTRAL_MIN_FRAMES = 30 * media.WORK_RATE  # avoid chunk setup on short clips
 _STREAMING_ARCHES = {"scformer", "subroformer"}
 _SELECTIVE_ARCHES = {*_STREAMING_ARCHES, "roformer"}
-_WHOLE_SONG_ARCHES = {"mdx23c"}
 
 
 class _Bar:
@@ -207,17 +206,14 @@ def _run_in_pieces(network) -> None:
             block.forward = in_pieces(block.forward)
 
 
-def _stream_roformers() -> None:
+def _stream_mdxc() -> None:
     from audio_separator.separator.architectures.mdxc_separator import MDXCSeparator
 
-    from . import roformer
-
-    whole_song = MDXCSeparator.separate
+    from . import mdx23c, roformer
 
     def separate(self, path, names=None):
-        if self.is_roformer:
-            return roformer.separate(self, Path(path), _Bar)
-        return whole_song(self, path, names)
+        network = roformer if self.is_roformer else mdx23c
+        return network.separate(self, Path(path), _Bar)
 
     MDXCSeparator.separate = separate
 
@@ -413,15 +409,6 @@ def work_bytes(
     return int(duration * (floats + encoded)) + SPARE
 
 
-def work_memory(recipe: tuple[Step, ...], duration: float, work_rate: int = media.WORK_RATE) -> int:
-    """System memory a job takes on top of the idle engine; whole-song models hold every stem twice."""
-    stems = max(
-        (len(MODELS[m].stems) + 1 for s in recipe for m in s.models if MODELS[m].arch in _WHOLE_SONG_ARCHES),
-        default=0,
-    )
-    return MODEL_MEMORY + int(duration * work_rate * 2 * 4 * stems * 2)
-
-
 def keep_residue(
     step: Step, merged: dict[str, Path], out: Path, needed: set[str] | None = None
 ) -> dict[str, Path]:
@@ -615,7 +602,7 @@ class Runner:
         self.device = describe_device()
         _silence_progress_bars()
         _speed_up_roformers()
-        _stream_roformers()
+        _stream_mdxc()
         _stream_demucs()
         self.separator = None
         self.notes: list[str] = []
@@ -777,7 +764,7 @@ class Runner:
             ),
             "Separating this song",
         )
-        paths.require_memory(work_memory(recipe, source.duration, work_rate), "Separating this song")
+        paths.require_memory(MODEL_MEMORY, "Separating this song")
         done += 1
         emit(duration=source.duration, device=self.device["kind"])
         checkpoint()

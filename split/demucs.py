@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import random
 from collections.abc import Callable, Iterable
-from contextlib import ExitStack
 from pathlib import Path
 
 import numpy as np
@@ -12,6 +11,8 @@ import soundfile as sf
 import torch
 import torch.nn.functional as F
 from audio_separator.separator.exceptions import InvalidAudioDataError
+
+from .stems import open_song
 
 BLOCK = 1 << 16
 
@@ -50,19 +51,7 @@ def separate(instance, source: Path, bar: Callable[[list[int]], Iterable[int]]) 
     """Write the samples DemucsSeparator.separate writes, each block once no later chunk can change it."""
     network = instance.demucs_model_instance
     names = network.sources
-    instance.audio_file_base = source.stem
-    outputs = [instance.get_stem_output_path(name, None) for name in names]
-
-    with ExitStack() as stack:
-        track = stack.enter_context(sf.SoundFile(source))
-        writers = [
-            stack.enter_context(
-                sf.SoundFile(
-                    Path(instance.output_dir) / name, "w", track.samplerate, track.channels, subtype="FLOAT"
-                )
-            )
-            for name in outputs
-        ]
+    with open_song(instance, source, names) as (track, outputs, write):
         mean, deviation = _level(track)
         scale = deviation.clamp_min(torch.finfo(torch.float32).eps)
 
@@ -87,11 +76,7 @@ def separate(instance, source: Path, bar: Callable[[list[int]], Iterable[int]]) 
             done = min(hop, total - start)
             first = max(lead - start, 0)
             waves = sums[..., first:done] / weights[first:done]
-            waves = waves.mul_(deviation).add_(mean).numpy()
-            if not np.isfinite(waves).all():
-                raise InvalidAudioDataError("Audio data must contain only finite values")
-            for writer, wave in zip(writers, waves, strict=True):
-                writer.write(wave.T)
+            write(waves.mul_(deviation).add_(mean).numpy())
 
             rest = width - done
             sums[..., :rest] = sums[..., done:].clone()

@@ -102,7 +102,7 @@ def streamed(monkeypatch):
     def run(instance, source):
         with monkeypatch.context() as patch:
             patch.setattr(MDXCSeparator, "separate", whole)
-            engine._stream_roformers()
+            engine._stream_mdxc()
             return MDXCSeparator.separate(instance, str(source))
 
     return run
@@ -205,14 +205,6 @@ def test_streaming_refuses_samples_that_are_not_finite(tmp_path, streamed, place
         torch.nn.init.zeros_(instance.model_run.scale)
     with pytest.raises(InvalidAudioDataError, match="finite"):
         streamed(instance, source)
-
-
-def test_other_mdxc_models_keep_the_whole_song_pass(monkeypatch):
-    monkeypatch.setattr(MDXCSeparator, "separate", lambda self, path, names: (path, names))
-    engine._stream_roformers()
-    instance = MDXCSeparator.__new__(MDXCSeparator)
-    instance.is_roformer = False
-    assert instance.separate("drums.wav") == ("drums.wav", None)
 
 
 @pytest.fixture
