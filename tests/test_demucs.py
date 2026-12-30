@@ -51,6 +51,7 @@ def separator(out, model_path="tiny.yaml"):
         "shifts": 1,
         "overlap": 0.25,
         "output_single_stem": None,
+        "unwanted": set(),
         "torch_device": torch.device("cpu"),
         "normalization_threshold": math.inf,
         "amplification_threshold": 0.0,
@@ -102,6 +103,21 @@ def test_streaming_writes_the_whole_song_samples(tmp_path, monkeypatch, streamed
     written = instance.separate(str(source))
     assert stems(tmp_path / "bounded", written) == stems(tmp_path / "plain", names)
     assert torch.equal(torch.cat(bounded.chunks), torch.cat(whole.chunks))
+
+
+def test_unwanted_stems_are_not_written(tmp_path, streamed):
+    samples = np.random.default_rng(1).uniform(-1, 1, (333, 2)).astype(np.float32)
+    source = write_song(tmp_path / "mix.wav", samples)
+    streamed()
+    every, some = separator(tmp_path / "every"), separator(tmp_path / "some")
+    some.unwanted = {"drums", "other"}
+    written = {}
+    for instance in (every, some):
+        instance.demucs_model_instance = MockModel()
+        random.seed(1)
+        written[instance] = stems(Path(instance.output_dir), instance.separate(str(source)))
+    assert written[some] == {name: written[every][name] for name in ("bass", "vocals")}
+    assert len(list((tmp_path / "some").iterdir())) == 2
 
 
 @pytest.mark.parametrize("level", [0, 0.25])

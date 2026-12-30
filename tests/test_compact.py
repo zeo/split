@@ -181,12 +181,11 @@ def test_subset_keeps_joint_finiteness_check(tmp_path):
         )
 
 
-@pytest.mark.parametrize("tier", ["compact", "subroformer"])
+@pytest.mark.parametrize("tier", ["fast", "compact", "subroformer"])
 def test_subset_scratch_budget_saves_only_unwritten_stems(tier):
     recipe = catalog.plan("band4", tier)
     step = recipe[0]
     model = catalog.MODELS[step.models[0]]
-    (base,) = catalog.plan("band4", "fast")
     wanted = ["vocals"]
     assert engine._selected_stems(model, step, engine._needed_stems(step, (), wanted)) == {"vocals"}
     downstream = catalog.Step(("karaoke-anvuew",), {"lead": "lead"}, "drums")
@@ -194,10 +193,12 @@ def test_subset_scratch_budget_saves_only_unwritten_stems(tier):
         "vocals",
         "drums",
     }
-    assert engine._selected_stems(catalog.MODELS[base.models[0]], base, {"vocals"}) is None
-    with_subset = engine.work_bytes(recipe, wanted, 60, 48000, 2, work_rate=model.work_rate)
-    without = engine.work_bytes((base,), wanted, 60, 48000, 2, work_rate=model.work_rate)
-    assert without - with_subset == 3 * model.work_rate * 2 * 4 * 60
+    assert engine._selected_stems(model, step, set(compact.STEMS)) is None
+    float_wav = model.work_rate * 2 * 4 * 60
+    encoded = 48000 * 2 * 4 * 60
+    # the mix, the one model stem and room for its mixdown, then that stem and the original
+    needed = engine.work_bytes(recipe, wanted, 60, 48000, 2, work_rate=model.work_rate)
+    assert needed == 3 * float_wav + 2 * encoded + engine.SPARE
 
 
 @torch.inference_mode()

@@ -43,7 +43,6 @@ SPECTRAL_HOP = 1024
 SPECTRAL_FRAMES = 512 * SPECTRAL_HOP
 SPECTRAL_MIN_FRAMES = 30 * media.WORK_RATE  # avoid chunk setup on short clips
 _STREAMING_ARCHES = {"scformer", "subroformer"}
-_SELECTIVE_ARCHES = {*_STREAMING_ARCHES, "roformer"}
 
 
 class _Bar:
@@ -378,7 +377,7 @@ def _needed_stems(step: Step, later: tuple[Step, ...], wanted: list[str]) -> set
 
 
 def _selected_stems(model: Model, step: Step, needed: set[str]) -> set[str] | None:
-    if model.arch not in _SELECTIVE_ARCHES or step.keep:
+    if step.keep:
         return None
     outputs = set(model.stems.values())
     selected = outputs & needed

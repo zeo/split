@@ -28,7 +28,9 @@ def _read(track: sf.SoundFile, start: int, width: int) -> torch.Tensor:
 def separate(instance, source: Path, bar: Callable[[list[tuple]], Iterable[tuple]]) -> list[str]:
     """Write the samples MDXCSeparator.separate writes, each block once no later chunk can change it."""
     config = instance.model_data_cfgdict
-    names = list(config.training.instruments)
+    instruments = config.training.instruments
+    kept = [index for index, name in enumerate(instruments) if name.lower() not in instance.unwanted]
+    names = [instruments[index] for index in kept]
     with open_song(instance, source, names) as (track, outputs, write):
         override = instance._use_model_segment_override(track.frames / track.samplerate)
         segment = instance.segment_size if override else config.inference.dim_t
@@ -38,7 +40,8 @@ def separate(instance, source: Path, bar: Callable[[list[tuple]], Iterable[tuple
         unfinished = torch.zeros(len(names), track.channels, width - hop)
         for batch in bar(list(batched(starts, instance.batch_size, strict=False))):
             mix = torch.stack([_read(track, start, width) for start in batch])
-            predictions = instance.model_run(mix.to(instance.torch_device)).to("cpu", torch.float32)
+            predictions = instance.model_run(mix.to(instance.torch_device))
+            predictions = predictions[:, kept].to("cpu", torch.float32)
             # audio-separator adds onto zeros, which drops the sign of a negative zero
             predictions += 0
             for start, sums in zip(batch, predictions, strict=True):

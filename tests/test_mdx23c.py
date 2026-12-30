@@ -2,6 +2,7 @@
 
 import logging
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -58,6 +59,7 @@ def separator(out, overlap=4, batch_size=1):
         "sample_rate": RATE,
         "use_soundfile": True,
         "output_single_stem": None,
+        "unwanted": set(),
         "output_format": "WAV",
         "output_dir": str(out),
     }
@@ -106,6 +108,17 @@ def test_streaming_writes_the_whole_song_samples(tmp_path, streamed, frames, ove
     assert not expected[len(fed) :].any()
     assert {len(batch) for batch in bounded.model_run.batches[:-1]} <= {batch_size}
     assert fed.shape[-1] == (SHORT_WIDTH if frames < 100 else WIDTH)
+
+
+def test_unwanted_stems_are_not_written(tmp_path, streamed):
+    samples = np.random.default_rng(1).uniform(-1, 1, (333, 2)).astype(np.float32)
+    source = write_song(tmp_path / "mix.wav", samples)
+    streamed()
+    every, some = separator(tmp_path / "every"), separator(tmp_path / "some", batch_size=3)
+    some.unwanted = {"snare"}
+    written = [stems(Path(each.output_dir), each.separate(str(source))) for each in (every, some)]
+    assert written[1] == {name: written[0][name] for name in ("kick", "hh")}
+    assert len(list((tmp_path / "some").iterdir())) == 2
 
 
 @pytest.mark.parametrize("place", [0, 149])

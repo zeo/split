@@ -50,7 +50,8 @@ def _read(
 def separate(instance, source: Path, bar: Callable[[list[int]], Iterable[int]]) -> list[str]:
     """Write the samples DemucsSeparator.separate writes, each block once no later chunk can change it."""
     network = instance.demucs_model_instance
-    names = network.sources
+    kept = [index for index, name in enumerate(network.sources) if name not in instance.unwanted]
+    names = [network.sources[index] for index in kept]
     with open_song(instance, source, names) as (track, outputs, write):
         mean, deviation = _level(track)
         scale = deviation.clamp_min(torch.finfo(torch.float32).eps)
@@ -69,7 +70,7 @@ def separate(instance, source: Path, bar: Callable[[list[int]], Iterable[int]]) 
             covered = min(width, total - start)
             before = (width - covered) // 2
             mix = _read(track, start - lead - before, width, mean, scale)
-            prediction = network(mix[None].to(instance.torch_device))[0].cpu()
+            prediction = network(mix[None].to(instance.torch_device))[0, kept].cpu()
             sums[..., :covered] += window[:covered] * prediction[..., before : before + covered]
             weights[:covered] += window[:covered]
 
