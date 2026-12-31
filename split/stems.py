@@ -8,7 +8,24 @@ from pathlib import Path
 
 import numpy as np
 import soundfile as sf
+import torch
 from audio_separator.separator.exceptions import InvalidAudioDataError
+
+
+def once_for_silence(
+    network: Callable[[torch.Tensor], torch.Tensor],
+) -> Callable[[torch.Tensor], torch.Tensor]:
+    """Run a network on the first silent chunk of a song and give the same answer for the others."""
+    answers = {}
+
+    def run(audio: torch.Tensor) -> torch.Tensor:
+        if audio.any():
+            return network(audio)
+        if audio.shape not in answers:
+            answers[audio.shape] = network(audio)
+        return answers[audio.shape]
+
+    return run
 
 
 @contextmanager

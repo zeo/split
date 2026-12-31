@@ -12,7 +12,7 @@ import torch
 import torch.nn.functional as F
 from audio_separator.separator.exceptions import InvalidAudioDataError
 
-from .stems import open_song
+from .stems import once_for_silence, open_song
 
 
 def _read(track: sf.SoundFile, start: int, width: int) -> torch.Tensor:
@@ -38,9 +38,10 @@ def separate(instance, source: Path, bar: Callable[[list[tuple]], Iterable[tuple
         hop = width // instance.overlap
         starts = range(hop - width, track.frames, hop)
         unfinished = torch.zeros(len(names), track.channels, width - hop)
+        estimate = once_for_silence(instance.model_run)
         for batch in bar(list(batched(starts, instance.batch_size, strict=False))):
             mix = torch.stack([_read(track, start, width) for start in batch])
-            predictions = instance.model_run(mix.to(instance.torch_device))
+            predictions = estimate(mix.to(instance.torch_device))
             predictions = predictions[:, kept].to("cpu", torch.float32)
             # audio-separator adds onto zeros, which drops the sign of a negative zero
             predictions += 0

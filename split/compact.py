@@ -12,6 +12,7 @@ import torch.nn.functional as F
 import yaml
 
 from . import media
+from .stems import once_for_silence
 
 # The upstream checkpoint/config pair is matched to stereo 44.1 kHz.
 STEMS = ("vocals", "bass", "drums", "other")
@@ -96,6 +97,7 @@ def separate(
     hop = width // overlap
     fade = width // 10
     size = len(STEMS)
+    estimate = once_for_silence(model)
     window = torch.ones(width)
     window[:fade] = torch.linspace(0, 1, fade)
     window[-fade:] = torch.linspace(1, 0, fade)
@@ -120,7 +122,7 @@ def separate(
             audio = _read_reflected(track, offset - border, offset - border + n)
             if n != width:
                 audio = F.pad(audio, (0, width - n), mode="reflect" if n > width // 2 else "constant")
-            prediction = model(audio.unsqueeze(0).to(device)).to("cpu", torch.float32)
+            prediction = estimate(audio.unsqueeze(0).to(device)).to("cpu", torch.float32)
             if prediction.shape != (1, size, 2, width):
                 raise RuntimeError(f"Unexpected separator output shape: {tuple(prediction.shape)}")
             weight = window

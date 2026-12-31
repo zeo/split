@@ -10,7 +10,7 @@ import numpy as np
 import torch
 from audio_separator.separator.exceptions import InvalidAudioDataError
 
-from .stems import open_song
+from .stems import once_for_silence, open_song
 
 
 def _hamming(width: int) -> torch.Tensor:
@@ -67,6 +67,7 @@ def separate(instance, source: Path, bar: Callable[[list[int]], Iterable[int]]) 
         starts = instance._roformer_chunk_starts(track.frames, width, width // instance.overlap)
 
         device = next(instance.model_run.parameters()).device
+        estimate = once_for_silence(instance._run_roformer_model)
         window = _hamming(width)
         sums = torch.zeros(1 if target else len(names), track.channels, width)
         weights = torch.zeros(width)
@@ -75,7 +76,7 @@ def separate(instance, source: Path, bar: Callable[[list[int]], Iterable[int]]) 
             mix = np.ascontiguousarray(track.read(width, dtype="float32", always_2d=True).T)
             if not np.isfinite(mix).all():
                 raise InvalidAudioDataError(f"Audio file {source} contains non-finite samples")
-            prediction = instance._run_roformer_model(torch.from_numpy(mix).to(device)).cpu()
+            prediction = estimate(torch.from_numpy(mix).to(device)).cpu()
             instance.overlap_add(sums, prediction, window, 0, mix.shape[1])
             covered = min(mix.shape[1], prediction.shape[-1])
             weights[:covered] += window[:covered]

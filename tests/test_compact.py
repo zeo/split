@@ -136,6 +136,21 @@ def test_streaming_matches_whole_track_at_edges_and_seams(tmp_path, overlap, rat
         assert torch.equal(torch.from_numpy(actual.T), samples)
 
 
+def test_a_silent_chunk_is_separated_once(tmp_path):
+    audio = torch.rand(2, 400, generator=torch.Generator().manual_seed(1))
+    audio[:, 100:300] = 0
+    source = tmp_path / "source.wav"
+    sf.write(source, audio.T.contiguous().numpy(), media.WORK_RATE, subtype="FLOAT")
+    model = MockModel()
+    expected = reference(audio, 40, 2, model)
+    silent = []
+    model.register_forward_hook(lambda _, inputs, out: silent.append(not inputs[0].any()))
+    outputs = compact.separate(model, source, tmp_path, torch.device("cpu"), lambda _: None, width=40)
+    assert sum(silent) == 1
+    for file, samples in zip(outputs.values(), expected, strict=True):
+        assert torch.equal(torch.from_numpy(sf.read(file, dtype="float32")[0].T), samples)
+
+
 def test_config_does_not_allow_python_objects():
     assert compact.yaml.load("!!python/tuple [1, 2]", Loader=compact.SafeConfig) == [1, 2]
     with pytest.raises(compact.yaml.YAMLError):

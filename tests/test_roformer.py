@@ -176,6 +176,21 @@ def test_unwanted_stems_are_neither_estimated_nor_written(
         assert alone.tobytes() == together.tobytes()
 
 
+def test_a_silent_chunk_is_separated_once(tmp_path, streamed):
+    source = write_song(tmp_path / "mix.wav", 400)
+    samples, _ = sf.read(source, dtype="float32")
+    samples[100:300] = 0
+    sf.write(source, samples, RATE, subtype="FLOAT")
+    plain, bounded = (separator(tmp_path / name, ["vocals", "drums"]) for name in ("plain", "bounded"))
+    names = whole_song(plain, source)
+    assert sorted(streamed(bounded, source)) == sorted(names)
+    # nine windows of 40 samples, 20 apart, fit into the silence
+    assert len(bounded.model_run.widths) == len(plain.model_run.widths) - 8
+    for name in names:
+        written = [sf.read(tmp_path / folder / name, dtype="float32")[0] for folder in ("plain", "bounded")]
+        assert written[0].tobytes() == written[1].tobytes()
+
+
 def test_streaming_reports_each_chunk_and_can_be_stopped(tmp_path, streamed, monkeypatch):
     source = write_song(tmp_path / "mix.wav", 200)
     seen = []

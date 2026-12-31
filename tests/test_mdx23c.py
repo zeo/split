@@ -110,6 +110,19 @@ def test_streaming_writes_the_whole_song_samples(tmp_path, streamed, frames, ove
     assert fed.shape[-1] == (SHORT_WIDTH if frames < 100 else WIDTH)
 
 
+@pytest.mark.parametrize("batch_size", [1, 2])
+def test_a_silent_chunk_is_separated_once(tmp_path, streamed, batch_size):
+    samples = np.random.default_rng(1).uniform(-1, 1, (800, 2)).astype(np.float32)
+    samples[200:600] = 0
+    source = write_song(tmp_path / "mix.wav", samples)
+    whole = separator(tmp_path / "plain", 2, batch_size)
+    names = whole.separate(str(source))
+    streamed()
+    bounded = separator(tmp_path / "bounded", 2, batch_size)
+    assert stems(tmp_path / "bounded", bounded.separate(str(source))) == stems(tmp_path / "plain", names)
+    assert sum(not batch.any() for batch in bounded.model_run.batches) == 1
+
+
 def test_unwanted_stems_are_not_written(tmp_path, streamed):
     samples = np.random.default_rng(1).uniform(-1, 1, (333, 2)).astype(np.float32)
     source = write_song(tmp_path / "mix.wav", samples)
