@@ -33,6 +33,8 @@ a = Analysis(
         "onnx",
         "onnx2torch",
         "torchvision",
+        "sklearn",
+        "PIL",
         "tkinter",
         "matplotlib",
         "IPython",
@@ -40,6 +42,9 @@ a = Analysis(
     ],
     noarchive=False,
 )
+# no library in the engine imports or loads these two. a newer torch brings other names, to be checked again
+unused = {"cusolverMg64_12.dll", "nvrtc64_130_0.alt.dll"}
+a.binaries = [entry for entry in a.binaries if Path(entry[0]).name not in unused]
 exe = EXE(
     PYZ(a.pure),
     a.scripts,

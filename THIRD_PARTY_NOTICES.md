@@ -44,7 +44,7 @@ BS-RoFormer SW is reported to be extracted from Apple Logic Pro. Its original up
 | diffq-fixed | 0.2.4 | CC-BY-NC-4.0 | https://pypi.org/project/diffq-fixed |
 | ceri | 0.1.25 | MIT or Apache-2.0 | https://github.com/zeo/ceri |
 | Rust crates | see `Cargo.lock` | MIT, Apache-2.0, BSD, ISC, Zlib and similar | https://crates.io |
-| NumPy, SciPy, scikit-learn | see build | BSD-3-Clause | https://numpy.org, https://scipy.org, https://scikit-learn.org |
+| NumPy, SciPy | see build | BSD-3-Clause | https://numpy.org, https://scipy.org |
 | librosa | 1.0.0 | ISC | https://github.com/librosa/librosa |
 | numba, llvmlite | 0.68.0, 0.50.0 | BSD-2-Clause | https://numba.pydata.org |
 | soundfile and libsndfile | 0.14.0 | BSD-3-Clause, LGPL-2.1 | https://github.com/bastibe/python-soundfile |
