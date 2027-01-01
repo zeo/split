@@ -1,7 +1,10 @@
 """Compare compact streaming overlap with the upstream whole-track accumulation."""
 
+import gc
 import json
 import shutil
+import weakref
+from queue import Queue
 
 import pytest
 import soundfile as sf
@@ -237,6 +240,39 @@ def test_a_block_gives_the_same_audio_in_pieces(monkeypatch, backend):
     engine._run_in_pieces(block)
     torch.testing.assert_close(block(x, **options), expected, rtol=0, atol=1e-5)
     assert bands == [12, 12, 12, 12, 12, 2]
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_song_does_not_leave_its_network_to_the_next(monkeypatch, fails):
+    networks, kept = [], []
+
+    class Runner:
+        def __init__(self):
+            self.device = {"kind": "cpu"}
+
+        def separate(self, request, emit, *, checkpoint):
+            kept.append(sum(network() is not None for network in networks))
+            network = sub_roformer.TransformerBlock(16, 2)
+            engine._run_in_pieces(network)
+            networks.append(weakref.ref(network))
+            if fails:
+                raise RuntimeError("the separator produced non-finite audio")
+            return {}
+
+    monkeypatch.setattr(engine, "Runner", Runner)
+    monkeypatch.setattr(engine.paths, "expose_ffmpeg", lambda: None)
+    inbox, outbox = Queue(), Queue()
+    for request in ({"key": "first"}, {"key": "second"}, None):
+        inbox.put(request)
+    gc.disable()
+    try:
+        with pytest.raises(SystemExit):
+            engine.worker_main(inbox, outbox)
+    finally:
+        gc.enable()
+    assert kept == [0, 0]
+    ended = "error" if fails else "done"
+    assert [outbox.get_nowait()["type"] for _ in range(3)] == ["ready", ended, ended]
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is not installed")

@@ -997,4 +997,6 @@ def worker_main(inbox, outbox) -> None:
             )
             if isinstance(exc, KeyboardInterrupt):
                 break
+        # sc-former and subroformer refer to themselves, so without this every song leaves its network behind
+        gc.collect()
     sys.exit(0)
