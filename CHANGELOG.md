@@ -2,6 +2,19 @@
 
 dates are release-tag dates.
 
+## [0.6.5] - 2027-01-02
+
+### fixes
+- a finished song opens in about half the time, and leaving one no longer holds up the window
+- separating without an NVIDIA GPU is faster; a chunk of the 6 stem model took 24 seconds instead of 36 on four threads
+- HT Demucs and DrumSep separate a song one chunk at a time too, so no task needs more memory for a longer song
+- stretches of complete silence are separated once per song instead of every time, except with HT Demucs
+- stems you did not tick are no longer written to disk on the way
+- memory is given back after each 4 stem song instead of growing from one to the next, for about 0.1 seconds more per song
+- the engine starts in less time and with less memory
+- certifi, Pillow, filelock and setuptools are updated for their advisories
+- the engine changed, so this update downloads it once more. It is about 120 MB smaller, at just under 2 GB
+
 ## [0.6.4] - 2026-12-27
 
 ### fixes
