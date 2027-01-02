@@ -600,6 +600,9 @@ function show(view) {
   for (const id of ["intake", "staged", "session", "progress"]) $(id).classList.toggle("hidden", !view.includes(id));
 }
 
+// on windows a minimized window doesn't count as hidden for the page
+let minimized = false;
+
 function renderStage() {
   renderJobs();
   const job = state.selected ? jobById(state.selected) : null;
@@ -615,13 +618,21 @@ function renderStage() {
   document.title = `${job.name} · split`;
   if (job.status === "done") {
     show(["session"]);
-    if (state.session?.id !== job.id) openSession(job);
+    if (state.session?.id === job.id) return;
+    // hundreds of megabytes of decoded audio can wait until someone looks at the window
+    if (minimized || document.hidden) closeSession();
+    else openSession(job);
     return;
   }
   closeSession();
   show(["progress"]);
   renderProgress(job);
 }
+
+const windowShown = () => {
+  if (!minimized && !document.hidden && state.catalog) renderStage();
+};
+document.addEventListener("visibilitychange", windowShown);
 
 let progressStatus = null;
 function renderProgress(job) {
@@ -1243,7 +1254,13 @@ $("edges").addEventListener("mousedown", (event) => {
 $("win-min").addEventListener("click", () => windowCommand("minimize"));
 $("win-max").addEventListener("click", () => windowCommand("toggle-maximize"));
 $("win-close").addEventListener("click", () => windowCommand("close"));
-window.ceri.listen("window:resized", renderMaximized);
+window.ceri.listen("window:resized", (event) => {
+  if (minimized !== event.payload.minimized) {
+    minimized = event.payload.minimized;
+    windowShown();
+  }
+  return renderMaximized();
+});
 
 /* intake: drops, picker, keyboard */
 

@@ -91,7 +91,10 @@ async function startPage(t, { catalogGate, picked } = {}) {
   Object.assign(doc, {
     body: node(), documentElement: node(), createElement: node, getElementById: get,
     querySelector: () => null, querySelectorAll: () => [], events: new Map(),
-    addEventListener(type, handler) { this.events.set(type, handler); },
+    addEventListener(type, handler) {
+      const earlier = this.events.get(type);
+      this.events.set(type, (event) => { earlier?.(event); handler(event); });
+    },
     defaultView: { setInterval: () => 1, clearInterval() {} },
   });
   doc.activeElement = doc.body;
@@ -144,7 +147,7 @@ async function startPage(t, { catalogGate, picked } = {}) {
   });
   const finishBoot = () => booted.promise;
   if (!catalogGate) await finishBoot();
-  return { doc, get, send, finishBoot, requests, get row() { return get("jobs").children[0]; } };
+  return { doc, get, send, finishBoot, requests, listeners, get row() { return get("jobs").children[0]; } };
 }
 
 test("a failed file moves focus from the removed queue control to that file's Retry", async (t) => {
@@ -220,6 +223,31 @@ test("Space in a preview does not suppress focused native controls", async (t) =
   assert.equal(space(new ElementStub("[tabindex]")), true);
   assert.equal(space(page.doc.body), true);
 });
+
+const coverings = {
+  "behind other windows": (page, hidden) => {
+    page.doc.hidden = hidden;
+    page.doc.events.get("visibilitychange")();
+  },
+  "in a minimized window": (page, minimized) => page.listeners["window:resized"]({ payload: { minimized } }),
+};
+for (const [where, cover] of Object.entries(coverings)) {
+  test(`a song that finishes ${where} loads its audio once the window shows`, async (t) => {
+    const page = await startPage(t);
+    mockGlobal(t, "requestAnimationFrame", () => 1);
+    mockGlobal(t, "ResizeObserver", class { observe() {} });
+    mockGlobal(t, "AudioContext", class { createGain() { return { connect() {} }; } });
+    const loads = () => page.requests.filter((url) => url === "/api/jobs/song/rate").length;
+    page.get("jobs").events.get("keydown")({ key: "Enter", target: page.row });
+    cover(page, true);
+    page.send("done");
+    assert.equal(loads(), 0);
+    cover(page, false);
+    cover(page, true);
+    cover(page, false);
+    assert.equal(loads(), 1);
+  });
+}
 
 test("a file staged before the catalog arrives can be submitted once startup completes", async (t) => {
   const gate = Promise.withResolvers();
