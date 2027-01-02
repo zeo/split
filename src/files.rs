@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::io::{self, BufReader, Write};
 use std::path::{Path, PathBuf};
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::core::HSTRING;
@@ -34,6 +34,11 @@ pub fn replace(path: &Path, contents: &[u8]) -> io::Result<()> {
 
 pub fn copy(source: &Path, target: &Path) -> io::Result<()> {
     swap_in(target, |partial| fs::copy(source, partial).map(drop))
+}
+
+// on windows io::copy moves a plain file 8 KB at a time
+pub fn pour(source: File, target: &mut impl Write) -> io::Result<u64> {
+    io::copy(&mut BufReader::with_capacity(1 << 20, source), target)
 }
 
 pub fn safe_name(name: &str) -> String {
@@ -164,7 +169,7 @@ pub fn export_stems(
                 }
             };
             written.push(target);
-            let copied = File::open(source.join(file)).and_then(|mut stem| io::copy(&mut stem, &mut dest));
+            let copied = File::open(source.join(file)).and_then(|stem| pour(stem, &mut dest));
             if let Err(error) = copied {
                 drop(dest);
                 undo(written);

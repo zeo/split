@@ -124,7 +124,7 @@ impl Manifest {
         let copied = self
             .parts
             .iter()
-            .try_for_each(|part| io::copy(&mut File::open(parts.join(&part.name))?, &mut stdin).map(drop));
+            .try_for_each(|part| files::pour(File::open(parts.join(&part.name))?, &mut stdin).map(drop));
         drop(stdin);
         let status = child.wait()?;
         let complaints = complaints.join().unwrap_or_default();
