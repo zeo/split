@@ -306,6 +306,12 @@ impl Queue {
     }
 
     pub fn start(self: &Arc<Self>) {
+        let leftovers = self.leftovers();
+        std::thread::spawn(move || {
+            for folder in leftovers {
+                let _ = fs::remove_dir_all(folder);
+            }
+        });
         let queue = self.clone();
         std::thread::spawn(move || queue.run());
         if self.lock().launch.is_none() {
@@ -559,24 +565,44 @@ impl Queue {
     }
 
     pub fn delete(&self, id: &str) -> Result<(), String> {
+        let record = self.forget(id)?;
+        let _ = fs::remove_dir_all(self.folder(id));
+        if record.owns_source {
+            let _ = fs::remove_file(record.source);
+        }
+        Ok(())
+    }
+
+    // the record goes first: what is left without one is never listed again, and goes at the next launch
+    fn forget(&self, id: &str) -> Result<Record, String> {
         let record = self.get(id).ok_or("No such job")?;
         if record.status.active() {
             return Err("Cancel the job before deleting it".into());
         }
-        // the record goes first: what is left without one is never listed again
-        let folder = self.folder(id);
-        let removed = fs::remove_file(folder.join("job.json"));
+        let removed = fs::remove_file(self.folder(id).join("job.json"));
         if let Err(error) = removed
             && error.kind() != io::ErrorKind::NotFound
         {
             return Err(format!("Could not delete this job: {error}"));
         }
         self.change(|inner| inner.records.remove(id));
-        let _ = fs::remove_dir_all(folder);
-        if record.owns_source {
-            let _ = fs::remove_file(record.source);
-        }
-        Ok(())
+        Ok(record)
+    }
+
+    // folders of deleted jobs, kept until now by another program that held one of their files
+    fn leftovers(&self) -> Vec<PathBuf> {
+        fs::read_dir(self.root.join("jobs"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                name.len() == 12 && name.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+            .map(|entry| entry.path())
+            .filter(|folder| folder.join("job.json").try_exists().is_ok_and(|found| !found))
+            .collect()
     }
 
     pub fn clear(&self) -> usize {
@@ -600,7 +626,10 @@ impl Queue {
         };
         settled.sort_by(|a, b| b.0.total_cmp(&a.0));
         for (index, (created, id)) in settled.into_iter().enumerate() {
-            if created < limit || (startup && index >= KEEP_JOBS) {
+            if startup && (created < limit || index >= KEEP_JOBS) {
+                // the window waits for this one, so start() removes the folders
+                let _ = self.forget(&id);
+            } else if created < limit {
                 let _ = self.delete(&id);
             }
         }
@@ -1332,5 +1361,44 @@ mod tests {
         let record = queue.get("abc").unwrap();
         assert_eq!(record.error_kind.as_deref(), Some("interrupted"));
         assert!(!folder.join("work").exists());
+    }
+
+    #[test]
+    fn what_a_deleted_job_left_behind_goes_at_the_next_launch() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = files::scratch("queue-leftovers");
+        let song = |id: &str, created: f64| {
+            let folder = root.join("jobs").join(id);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("vocals.wav"), "vocals").unwrap();
+            let record = json!({"id": id, "status": "done", "created": created});
+            fs::write(folder.join("job.json"), record.to_string()).unwrap();
+            folder
+        };
+        let kept = song("00000000000a", now());
+        let held = song("00000000000b", now());
+        let expired = song("00000000000c", now() - KEEP_SECONDS - 60.0);
+        let other = root.join("jobs").join("not a job");
+        fs::create_dir(&other).unwrap();
+
+        let editor = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(held.join("vocals.wav"))
+            .unwrap();
+        let queue = Queue::open(root.clone()).unwrap();
+        queue.delete("00000000000b").unwrap();
+        assert!(held.join("vocals.wav").exists());
+        drop(editor);
+
+        let queue = Queue::open(root).unwrap();
+        assert_eq!(queue.finished().len(), 1);
+        queue.start();
+        let started = Instant::now();
+        while held.exists() || expired.exists() {
+            assert!(started.elapsed() < Duration::from_secs(20), "still there");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(kept.join("vocals.wav").exists() && other.exists());
     }
 }
